@@ -94,12 +94,12 @@ class AccountBindingTest {
     void someoneElsesCertificateDoesNotWork() {
         // Mallory has a valid certificate of their own but claims to be Bob.
         LocalIdentity alice = MOJANG.player("Alice"), bob = MOJANG.player("Bob"), mallory = MOJANG.player("Mallory");
-        LocalIdentity claimsBob = new LocalIdentity(mallory.uuid(), "Bob", mallory.certificate(), mallory.privateKey());
+        LocalIdentity claimsBob = new LocalIdentity(mallory.uuid(), "Bob", mallory.certificate(), mallory.signer());
         Pair p = new Pair(alice, claimsBob, "t", "t", bob.uuid(), null, MOJANG.trust());
         p.run();
         assertEquals("this is not the player we were matched with", p.ea.failed);
         // And Bob's certificate without Bob's private key can't sign.
-        LocalIdentity stolenCert = new LocalIdentity(bob.uuid(), "Bob", bob.certificate(), mallory.privateKey());
+        LocalIdentity stolenCert = new LocalIdentity(bob.uuid(), "Bob", bob.certificate(), mallory.signer());
         Pair q = new Pair(alice, stolenCert, "t", "t", bob.uuid(), null, MOJANG.trust());
         q.run();
         assertTrue(q.ea.failed.contains("doesn't cover this connection"), q.ea.failed);

@@ -397,7 +397,7 @@ public final class OnlineClient {
 
     private static void background(Task task) {
         if (!configured()) {
-            setStatus("Online play is off: set \"backendUrl\" to \"default\" in config/battle_nexus.json.", true);
+            setStatus("Ranked online play is on the Find Match tab.", false);
             return;
         }
         IO.execute(() -> {

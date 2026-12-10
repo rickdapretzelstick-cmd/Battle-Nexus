@@ -38,7 +38,7 @@ public final class ReceiptExchange {
     private final Listener listener;
     private final LongSupplier clock;
 
-    private boolean agreed, done;
+    private boolean agreed, done, signing;
     private int winnerSide, turns;
     private String finalState;
     private String peerInstallKey;
@@ -87,16 +87,31 @@ public final class ReceiptExchange {
     }
 
     private void proposeIfReady() {
-        if (!amSide1 || !agreed || peerInstallKey == null || proposal != null || done) return;
+        if (!amSide1 || !agreed || peerInstallKey == null || proposal != null || signing || done) return;
+        signing = true;
         MatchReceipt.Side mine = new MatchReceipt.Side(me.uuid(), me.name(), me.certificate(), myInstallKey);
         MatchReceipt.Side theirs = new MatchReceipt.Side(peer.uuid(), peer.name(), peer.certificate(), peerInstallKey);
         MatchReceipt r = new MatchReceipt(matchId, format, mine, theirs, winnerSide, turns, finalState, clock.getAsLong(), null, null);
-        r = r.withSig1(me.sign(r.signedText().getBytes(StandardCharsets.UTF_8)));
-        proposal = r;
+        // On a server the key is on the player's computer: the signature may arrive later.
+        me.signAsync(r.signedText().getBytes(StandardCharsets.UTF_8)).whenComplete((sig, error) -> proposalSigned(r, sig, error));
+    }
+
+    private synchronized void proposalSigned(MatchReceipt r, byte[] sig, Throwable error) {
+        if (done) return;
+        if (error != null || sig == null) {
+            fail("we could not sign the result: " + (error == null ? "no signature" : rootMessage(error)), true);
+            return;
+        }
+        proposal = r.withSig1(sig);
         JsonObject o = new JsonObject();
         o.addProperty("t", "receipt-propose");
-        o.add("receipt", r.toJson());
+        o.add("receipt", proposal.toJson());
         send.accept(o.toString());
+    }
+
+    private static String rootMessage(Throwable t) {
+        while (t.getCause() != null && t.getCause() != t) t = t.getCause();
+        return t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
     }
 
     public synchronized void receive(JsonObject msg) {
@@ -127,6 +142,7 @@ public final class ReceiptExchange {
     }
 
     private void countersign() {
+        if (signing) return;
         MatchReceipt r = proposal;
         String why = null;
         if (!r.matchId().equals(matchId) || !r.format().equals(format)) why = "it is for another match";
@@ -140,7 +156,16 @@ public final class ReceiptExchange {
             fail("their receipt was refused: " + why, true);
             return;
         }
-        byte[] sig2 = me.sign(r.signedText().getBytes(StandardCharsets.UTF_8));
+        signing = true;
+        me.signAsync(r.signedText().getBytes(StandardCharsets.UTF_8)).whenComplete((sig2, error) -> countersigned(r, sig2, error));
+    }
+
+    private synchronized void countersigned(MatchReceipt r, byte[] sig2, Throwable error) {
+        if (done) return;
+        if (error != null || sig2 == null) {
+            fail("we could not sign the result: " + (error == null ? "no signature" : rootMessage(error)), true);
+            return;
+        }
         JsonObject o = new JsonObject();
         o.addProperty("t", "receipt-sign");
         o.addProperty("sig", Base64.getEncoder().encodeToString(sig2));

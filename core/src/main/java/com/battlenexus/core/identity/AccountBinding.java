@@ -35,7 +35,7 @@ public final class AccountBinding {
     private final Consumer<String> send;
     private final Listener listener;
     private final LongSupplier clock;
-    private boolean started, checked, failed;
+    private boolean started, sent, checked, failed;
     private PeerIdentity peer;
 
     /**
@@ -64,16 +64,48 @@ public final class AccountBinding {
 
     public synchronized PeerIdentity peer() { return peer; }
 
-    public synchronized void start() {
-        if (started) return;
-        started = true;
+    /**
+     * Signs and sends our proof. With the key on a player's own computer (a server game) the signature
+     * arrives later; the peer counts as bound only once our proof has gone out too, so nothing that follows
+     * (battle messages) can overtake it.
+     */
+    public void start() {
+        synchronized (this) {
+            if (started) return;
+            started = true;
+        }
+        me.signAsync(signedText(transcript, me.uuid())).whenComplete(this::signed);
+    }
+
+    private synchronized void signed(byte[] sig, Throwable error) {
+        if (failed) return;
+        if (error != null || sig == null) {
+            failed = true;
+            refuse("their game could not sign its account proof");
+            listener.onFailed("we could not sign our account proof: " + (error == null ? "no signature" : rootMessage(error)), false);
+            return;
+        }
         JsonObject o = new JsonObject();
         o.addProperty("t", "bind");
         o.addProperty("uuid", me.uuid().toString());
         o.addProperty("name", me.name());
         o.add("cert", me.certificate().toJson());
-        o.addProperty("sig", Base64.getEncoder().encodeToString(me.sign(signedText(transcript, me.uuid()))));
+        o.addProperty("sig", Base64.getEncoder().encodeToString(sig));
         send.accept(o.toString());
+        sent = true;
+        if (peer != null) listener.onBound(peer);
+    }
+
+    static String rootMessage(Throwable t) {
+        while (t.getCause() != null && t.getCause() != t) t = t.getCause();
+        return t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+    }
+
+    private void refuse(String reason) {
+        JsonObject f = new JsonObject();
+        f.addProperty("t", "bind-fail");
+        f.addProperty("reason", reason);
+        send.accept(f.toString());
     }
 
     public synchronized void receive(JsonObject msg) {
@@ -107,14 +139,11 @@ public final class AccountBinding {
         checked = true;
         if (problem != null) {
             failed = true;
-            JsonObject f = new JsonObject();
-            f.addProperty("t", "bind-fail");
-            f.addProperty("reason", problem);
-            send.accept(f.toString());
+            refuse(problem);
             listener.onFailed(problem, false);
             return;
         }
         peer = who;
-        listener.onBound(who);
+        if (sent) listener.onBound(who);
     }
 }

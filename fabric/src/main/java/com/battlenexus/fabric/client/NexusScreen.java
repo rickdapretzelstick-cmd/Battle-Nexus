@@ -134,7 +134,7 @@ public final class NexusScreen extends Screen {
         addRenderableWidget(new Ui.FlatButton(mx(1316), my(35), mx(1360) - mx(1316), my(78) - my(35), "✕", 0xFF3A3F48, this::onClose)
                 .idle(0xFF2C3038));
 
-        switch (tab) {
+        switch (view()) {
             case 0 -> initPlay();
             case 1 -> initTeam();
             case 2 -> initRankings();
@@ -182,6 +182,14 @@ public final class NexusScreen extends Screen {
     private static JsonObject opponentRank(JsonObject challenge) {
         String key = OnlineClient.opponentIsFrom(challenge) ? "fromRank" : "toRank";
         return challenge.has(key) ? challenge.getAsJsonObject(key) : null;
+    }
+
+    /**
+     * What the selected tab shows. Ranked online play is serverless now (Find Match); the old hosted mode
+     * only runs when a server address is configured. Without one, Play is the Find Match screen.
+     */
+    private int view() {
+        return tab == 0 && !OnlineClient.configured() ? FIND_TAB : tab;
     }
 
     // ------------------------------------------------------------------ Play
@@ -487,6 +495,17 @@ public final class NexusScreen extends Screen {
     // ------------------------------------------------------------------ Rankings
 
     private void initRankings() {
+        if (!OnlineClient.configured()) {
+            if (!P2PClient.ladderBase().isEmpty()) {
+                addRenderableWidget(new Ui.FlatButton(cx + 8, cy + 62, 170, 16, "Open the ladder website", M_RED,
+                        () -> net.minecraft.client.gui.screens.ConfirmLinkScreen.confirmLinkNow(this, P2PClient.ladderBase())).idle(M_RED));
+            }
+            addRenderableWidget(new Ui.FlatButton(cx + 184, cy + 62, 110, 16, "Find a match", 0xFF2AB0B8, () -> {
+                tab = FIND_TAB;
+                rebuildWidgets();
+            }).idle(0xFF1F7583));
+            return;
+        }
         String format = OnlineClient.FORMATS.get(rankFormat);
         addRenderableWidget(new Ui.FlatButton(cx + 6, cy + 15, 170, 15, "Ladder: " + OnlineClient.pretty(format) + "  ⟳", 0xFF5B4DB0, () -> {
             rankFormat = (rankFormat + 1) % OnlineClient.FORMATS.size();
@@ -505,7 +524,9 @@ public final class NexusScreen extends Screen {
         Ui.card(g, cx, cy, cw, chh);
         Ui.cardTitle(g, font, "Top players", cx + 6, cy + 5);
         if (!OnlineClient.configured()) {
-            g.drawString(font, "Online play is turned off.", cx + 8, cy + 40, Ui.MUTED, false);
+            g.drawString(font, "Ranked results from Find Match go on the public ladder,", cx + 8, cy + 24, Ui.TEXT, false);
+            g.drawString(font, "rebuilt every hour from results both players signed.", cx + 8, cy + 36, Ui.MUTED, false);
+            g.drawString(font, "Your own record is on the Find Match tab.", cx + 8, cy + 48, Ui.MUTED, false);
             return;
         }
         // Your own rank in this format, next to the ladder picker.
@@ -991,7 +1012,8 @@ public final class NexusScreen extends Screen {
         String who;
         int whoColor;
         if (!OnlineClient.configured()) {
-            who = "● Offline";
+            // Serverless: you're whoever is signed in to Minecraft; nothing to connect to until Find Match.
+            who = "● " + net.minecraft.client.Minecraft.getInstance().getUser().getName();
             whoColor = Ui.MUTED;
         } else if (OnlineClient.loggedIn()) {
             who = "● " + OnlineClient.myName() + (OnlineClient.visiting() ? " · visiting" : "");
@@ -1001,7 +1023,7 @@ public final class NexusScreen extends Screen {
             whoColor = Ui.WARN;
         }
         g.drawString(font, who, mx(1300) - font.width(who), (my(35) + my(78)) / 2 - 4, whoColor, false);
-        switch (tab) {
+        switch (view()) {
             case 0 -> drawPlay(g);
             case 2 -> drawRankings(g);
             case 3 -> drawHistory(g);
@@ -1019,7 +1041,7 @@ public final class NexusScreen extends Screen {
         int top = my(621), bottom = my(644);
         g.fill(mx(314), top, mx(1356), bottom, M_STATUS);
         int sy = (top + bottom) / 2 - 4 - 3;
-        if (tab == FIND_TAB) {
+        if (view() == FIND_TAB) {
             drawFindStatus(g, sy);
             return;
         }
@@ -1032,7 +1054,7 @@ public final class NexusScreen extends Screen {
     @Override
     public boolean mouseClicked(double mx, double my, int button) {
         if (super.mouseClicked(mx, my, button)) return true;
-        if (tab == FIND_TAB && ladderLinkW > 0 && Ui.inside(mx, my, ladderLinkX, ladderLinkY - 2, ladderLinkW, 12)) {
+        if (view() == FIND_TAB && ladderLinkW > 0 && Ui.inside(mx, my, ladderLinkX, ladderLinkY - 2, ladderLinkW, 12)) {
             net.minecraft.client.gui.screens.ConfirmLinkScreen.confirmLinkNow(this, P2PClient.ladderBase());
             return true;
         }
@@ -1042,7 +1064,7 @@ public final class NexusScreen extends Screen {
     @Override
     public boolean mouseScrolled(double mx, double my, double dx, double dy) {
         int step = dy > 0 ? -1 : 1;
-        switch (tab) {
+        switch (view()) {
             case 0 -> {
                 friendScroll = Math.max(0, friendScroll + step);
                 rebuildWidgets();

@@ -235,7 +235,7 @@ Leave out `--dev-offline` for real Mojang verification. Admin calls need the hea
 ## Publishing to GitHub and turning on the ladder
 
 1. Install Git once: `winget install --id Git.Git -e`, then open a new PowerShell window in this folder.
-2. Upload (first time and every update): `.\push-to-github.ps1 -Repo https://github.com/rickdapretzelstick-cmd/Battle-Nexus`. The first push opens a GitHub sign-in window.
+2. Upload (first time and every update; it builds the mod first and puts the jar in `mod/battle-nexus.jar`, so the repository always has the latest build, and uploads nothing if the build fails): `.\push-to-github.ps1 -Repo https://github.com/rickdapretzelstick-cmd/Battle-Nexus`. The first push opens a GitHub sign-in window.
 3. On GitHub: **Actions** tab → enable workflows if asked → **Leaderboard** → **Run workflow**. It creates the `gh-pages` branch (an empty ladder until someone plays).
 4. **Settings → Pages**: Source "Deploy from a branch", branch `gh-pages`, folder `/ (root)`. The ladder appears at `https://rickdapretzelstick-cmd.github.io/Battle-Nexus/` (Pages needs a public repository on a free plan).
 5. Put that address in `gradle.properties` as `nexus_leaderboard_url`, rebuild (`.\gradlew.bat build`), and the Find Match tab shows the ladder and its "Full ladder on the web" link.
