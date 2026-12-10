@@ -171,6 +171,8 @@ public final class P2PClient {
                         board = JsonParser.parseString(res.body()).getAsJsonObject();
                     } catch (RuntimeException ignored) {
                     }
+                } else if (err == null && res.statusCode() == 404) {
+                    board = new JsonObject(); // the crawler writes a format's file only once it has a game: nobody ranked yet
                 }
                 LADDERS.put(format, new Cached(board, System.currentTimeMillis()));
             });
