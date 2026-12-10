@@ -8,6 +8,10 @@ A Fabric mod for **Minecraft 1.21.1** and **Cobblemon 1.8.4** that adds ranked o
 - **Public ladder.** A GitHub Actions job collects signed results from the DHT every hour and publishes the ladder to GitHub Pages: https://rickdapretzelstick-cmd.github.io/Battle-Nexus/
 - **Also:** registering your team with origin checks (legitimate catches, not stats), friends and challenges, history, and practice battles against AI trainers.
 
+## Download
+
+The latest mod jar is always in [mod/](mod/): [battle-nexus.jar](mod/battle-nexus.jar).
+
 ## Build
 
 ```
