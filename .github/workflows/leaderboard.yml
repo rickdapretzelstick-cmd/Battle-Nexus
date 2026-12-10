@@ -1,0 +1,67 @@
+# Builds the public Battle Nexus ladder from the DHT, with nothing hosted.
+#
+# Every hour: crawl the BitTorrent DHT for players' signed records and receipts, keep the ones both
+# Minecraft accounts signed, add them to the archive, replay the ratings, and publish the result to the
+# gh-pages branch (served by GitHub Pages). The archive (data/archive.json) lives on gh-pages too, so
+# results survive after players stop republishing them.
+#
+# One-time setup in the repository: Settings → Pages → Source "Deploy from a branch", branch gh-pages,
+# folder / (root). Then put the Pages address in gradle.properties as nexus_leaderboard_url.
+
+name: Leaderboard
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: leaderboard
+  cancel-in-progress: false
+
+jobs:
+  crawl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out the published ladder (absent on the first run)
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: site
+        continue-on-error: true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Crawl the DHT and build the ladder
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :core:crawl --args="--state site/data --out site"
+
+      - name: Publish to gh-pages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd site
+          if [ ! -d .git ]; then
+            git init -q -b gh-pages
+            git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          touch .nojekyll
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing changed."
+          else
+            git commit -q -m "Ladder update $(date -u +%Y-%m-%dT%H:%MZ)"
+            git push -q origin HEAD:gh-pages
+          fi

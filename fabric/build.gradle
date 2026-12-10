@@ -1,0 +1,88 @@
+// Battle Nexus Fabric mod: one jar for client, integrated server and the ORIGIN server role.
+plugins {
+    id 'fabric-loom' version "${loom_version}"
+    // Not used for our own code (we write Java). Loom only remaps Kotlin metadata in mod jars
+    // when the Kotlin plugin is present; without it Cobblemon's kotlin-reflect calls fail in dev
+    // with ClassNotFoundException: net.minecraft.class_2960. Version matches Cobblemon's bundled Kotlin.
+    id 'org.jetbrains.kotlin.jvm' version "${kotlin_version}"
+}
+
+group = project.maven_group
+version = project.mod_version
+base { archivesName = 'battle-nexus' }
+
+repositories {
+    maven { name = 'Cobblemon (ImpactDev)'; url = 'https://maven.impactdev.net/repository/development/' }
+    mavenCentral()
+}
+
+sourceSets {
+    // In-game tests (Fabric GameTest). Not part of the shipped mod jar.
+    gametest {
+        compileClasspath += sourceSets.main.compileClasspath + sourceSets.main.output
+        runtimeClasspath += sourceSets.main.runtimeClasspath + sourceSets.main.output
+    }
+}
+
+loom {
+    mods {
+        'battle_nexus' { sourceSet sourceSets.main }
+        'battle_nexus_gametest' { sourceSet sourceSets.gametest }
+    }
+    runs {
+        // Headless server that runs every @GameTest and exits. Fabric's gametest mode skips the
+        // EULA check, so no eula.txt is created or accepted.
+        gametest {
+            server()
+            name 'GameTest'
+            source sourceSets.gametest
+            vmArg '-Dfabric-api.gametest'
+            vmArg "-Dfabric-api.gametest.report-file=${project.layout.buildDirectory.get().asFile}/gametest/junit.xml"
+            runDir 'build/gametest-run'
+        }
+        // Fixed names give fixed offline UUIDs, so registrations and history survive restarts.
+        client {
+            programArgs '--username', 'NexusDev1'
+        }
+        // A second player for LAN battles: its own game folder, so its roster is its own.
+        client2 {
+            client()
+            name 'Minecraft Client 2'
+            runDir 'run2'
+            programArgs '--username', 'NexusDev2'
+        }
+    }
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    mappings loom.officialMojangMappings()
+    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+
+    modImplementation "com.cobblemon:fabric:${project.cobblemon_version}"
+
+    implementation project(':core')
+    include project(':core')
+
+    // Cobblemon's Showdown (GraalJS) needs ICU4J. The Minecraft client ships it; the dev server
+    // classpath does not, so without this the Showdown thread dies with NoClassDefFoundError
+    // com/ibm/icu/text/DateFormat and the GameTest server hangs. Not 73.2: that matches Minecraft's
+    // client library and Loom strips client libraries from server runs. 71.1 is what Graal JS 22.3 was built against.
+    gametestRuntimeOnly 'com.ibm.icu:icu4j:71.1'
+}
+
+processResources {
+    // The public backend players connect to when their config says "default" (or has no backendUrl).
+    // Set it in gradle.properties (nexus_backend_url) or with -Pnexus_backend_url=https://...
+    def props = [version: project.version, backendUrl: (project.findProperty('nexus_backend_url') ?: ''),
+             leaderboardUrl: (project.findProperty('nexus_leaderboard_url') ?: '')]
+    inputs.properties props
+    filesMatching(['fabric.mod.json', 'battle_nexus_build.properties']) { expand props }
+}
+
+java {
+    toolchain { languageVersion = JavaLanguageVersion.of(21) }
+}
+
+tasks.withType(JavaCompile).configureEach { options.release = 21; options.encoding = 'UTF-8' }

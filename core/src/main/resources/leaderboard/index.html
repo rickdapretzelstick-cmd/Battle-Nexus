@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Battle Nexus ladder</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f6f7f9; --card: #fff; --ink: #1b1f24; --muted: #5f6b7a; --line: #e3e6ea; --accent: #b0302f; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #14171b; --card: #1d2126; --ink: #e8eaed; --muted: #9aa4b1; --line: #2c3239; --accent: #e0605e; } }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 system-ui, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  p.sub { color: var(--muted); margin: 0 0 20px; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+  .tabs button { border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 6px; padding: 6px 12px; cursor: pointer; font: inherit; }
+  .tabs button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; font-size: 13px; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tr:last-child td { border-bottom: none; }
+  .flag { color: var(--muted); font-size: 12px; }
+  .empty { color: var(--muted); padding: 24px; text-align: center; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Battle Nexus ladder</h1>
+  <p class="sub" id="sub">Loading…</p>
+  <div class="tabs" id="tabs" role="group" aria-label="Format"></div>
+  <div id="board"></div>
+</main>
+<script>
+const pretty = f => f.replace('/', ' · ').replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, c => c.toUpperCase());
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function show(entry, index) {
+  document.querySelectorAll('#tabs button').forEach(b => b.setAttribute('aria-pressed', b.dataset.file === entry.file));
+  const board = await (await fetch('leaderboard/' + entry.file, {cache: 'no-store'})).json();
+  if (!board.players.length) { document.getElementById('board').innerHTML = '<div class="empty">No ranked matches yet.</div>'; return; }
+  document.getElementById('board').innerHTML = '<table><thead><tr><th class="num">#</th><th>Player</th><th class="num">Rating</th><th class="num">W</th><th class="num">L</th></tr></thead><tbody>' +
+    board.players.map(p => `<tr><td class="num">${p.rank}</td><td>${esc(p.name)}${p.flag ? ` <span class="flag">(${esc(p.flag)})</span>` : ''}</td>` +
+      `<td class="num">${p.rating} <span class="flag">±${p.deviation * 2}</span></td><td class="num">${p.wins}</td><td class="num">${p.losses}</td></tr>`).join('') +
+    '</tbody></table>';
+}
+(async () => {
+  try {
+    const index = await (await fetch('leaderboard/index.json', {cache: 'no-store'})).json();
+    document.getElementById('sub').textContent = `${index.receipts} signed results · updated ${new Date(index.updated).toLocaleString()} · every result is signed by both players' Minecraft accounts`;
+    const tabs = document.getElementById('tabs');
+    if (!index.formats.length) { document.getElementById('board').innerHTML = '<div class="empty">No ranked matches yet.</div>'; return; }
+    index.formats.forEach(f => {
+      const b = document.createElement('button');
+      b.textContent = pretty(f.format); b.dataset.file = f.file; b.onclick = () => show(f, index);
+      tabs.appendChild(b);
+    });
+    show(index.formats[0], index);
+  } catch (e) {
+    document.getElementById('sub').textContent = 'The ladder has not been published yet.';
+  }
+})();
+</script>
+</body>
+</html>

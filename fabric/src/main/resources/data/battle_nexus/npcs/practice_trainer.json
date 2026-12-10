@@ -1,0 +1,8 @@
+{
+  "hitbox": "player",
+  "names": [
+    "Practice Trainer"
+  ],
+  "presets": [],
+  "canDespawn": false
+}

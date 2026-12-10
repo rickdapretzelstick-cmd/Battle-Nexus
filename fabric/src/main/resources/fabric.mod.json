@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "battle_nexus",
+  "version": "${version}",
+  "name": "Cobblemon Battle Nexus",
+  "description": "Universal competitive battle network for Cobblemon: register Pokémon you legitimately obtained and battle players from any world in real Cobblemon battles.",
+  "authors": [],
+  "license": "All-Rights-Reserved",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["com.battlenexus.fabric.BattleNexusMod"],
+    "client": ["com.battlenexus.fabric.client.BattleNexusClient"]
+  },
+  "mixins": ["battle_nexus.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.20.0",
+    "minecraft": "~1.21.1",
+    "java": ">=21",
+    "fabric-api": "*",
+    "cobblemon": ">=1.8.4"
+  },
+  "suggests": {
+    "mega_showdown": "*"
+  }
+}

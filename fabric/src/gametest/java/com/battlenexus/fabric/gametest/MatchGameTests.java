@@ -1,0 +1,405 @@
+package com.battlenexus.fabric.gametest;
+
+import com.battlenexus.core.match.MatchRecord;
+import com.battlenexus.core.match.MatchRules;
+import com.battlenexus.core.model.Registration;
+import com.battlenexus.core.provenance.AcquisitionMethod;
+import com.battlenexus.core.provenance.ProvenanceChain;
+import com.battlenexus.core.provenance.ProvenanceEntry;
+import com.battlenexus.fabric.NexusServices;
+import com.battlenexus.fabric.arena.ArenaManager;
+import com.battlenexus.fabric.arena.ReturnPoints;
+import com.battlenexus.fabric.backend.LocalFileBackend;
+import com.battlenexus.fabric.cobblemon.CobblemonSpeciesData;
+import com.battlenexus.fabric.match.MatchService;
+import com.battlenexus.fabric.provenance.CommandTracker;
+import com.battlenexus.fabric.provenance.ProvenanceStore;
+import com.battlenexus.fabric.registration.RegistrationService;
+import com.battlenexus.fabric.registration.TeamVerifier;
+import com.cobblemon.mod.common.api.moves.Moves;
+import com.cobblemon.mod.common.api.pokemon.PokemonProperties;
+import com.cobblemon.mod.common.pokemon.Pokemon;
+import com.cobblemon.mod.common.util.PlayerExtensionsKt;
+import net.fabricmc.fabric.api.gametest.v1.FabricGameTest;
+import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+
+import java.nio.file.Files;
+import java.util.List;
+import java.util.UUID;
+
+/** Phase 2: arena dimension, host team checks and full matches between mock players. */
+public final class MatchGameTests implements FabricGameTest {
+
+    private static void check(boolean condition, String message) {
+        if (!condition) throw new net.minecraft.gametest.framework.GameTestAssertException(message);
+    }
+
+    /** A Pokémon "caught" by the player and registered with the real registration pipeline. */
+    static Registration registerFor(GameTestHelper helper, ServerPlayer player, String props, String... moves) {
+        Pokemon p = PokemonProperties.Companion.parse(props).create();
+        if (moves.length > 0) {
+            p.getMoveSet().clear();
+            for (int i = 0; i < moves.length; i++) {
+                var template = Moves.INSTANCE.getByName(moves[i]);
+                check(template != null, "unknown move " + moves[i]);
+                p.getMoveSet().setMove(i, template.create());
+            }
+        }
+        ProvenanceStore.write(p, ProvenanceChain.empty().append(ProvenanceEntry.Type.ACQUIRE, AcquisitionMethod.CAPTURE,
+                p.getUuid(), player.getUUID(), "sp:gametest", System.currentTimeMillis(), p.getSpecies().getResourceIdentifier().toString(),
+                p.getLevel(), "gametest capture"));
+        check(PlayerExtensionsKt.party(player).add(p), "party add failed");
+        return register(helper, player, p);
+    }
+
+    private static Registration register(GameTestHelper helper, ServerPlayer player, Pokemon p) {
+        try {
+            RegistrationService service = new RegistrationService(
+                    new LocalFileBackend(Files.createTempDirectory("bn-match-test")), new CobblemonSpeciesData());
+            RegistrationService.Result r = service.register(helper.getLevel().getServer(), player.getUUID(), p);
+            check(r instanceof RegistrationService.Accepted, "registration rejected: " + r);
+            return ((RegistrationService.Accepted) r).registration();
+        } catch (java.io.IOException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    // ---- Arena ----
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 100)
+    public void arenaIsItsOwnDimensionAndPlayersGoHome(GameTestHelper helper) {
+        var server = helper.getLevel().getServer();
+        ServerLevel arena = server.getLevel(ArenaManager.ARENA);
+        check(arena != null, "arena dimension is not loaded");
+        check(arena != server.overworld(), "arena is the overworld");
+
+        ServerPlayer player = helper.makeMockServerPlayerInLevel();
+        player.setGameMode(GameType.SURVIVAL);
+        var before = player.position();
+        var dimBefore = player.level().dimension();
+
+        ArenaManager.Slot slot = ArenaManager.allocate(server);
+        try {
+            var c = slot.center();
+            check(arena.getBlockState(c.offset(3, 0, 3)).is(Blocks.SMOOTH_QUARTZ), "pad floor missing");
+            check(arena.getBlockState(c.offset(-9, 0, 0)).is(Blocks.RED_CONCRETE), "side 1 mark missing");
+            check(arena.getBlockState(c.offset(13, 3, 0)).is(Blocks.BARRIER), "pad wall missing");
+
+            ArenaManager.bringIn(player, slot, 0);
+            check(player.level().dimension().equals(ArenaManager.ARENA), "player was not moved to the arena");
+            check(player.gameMode.getGameModeForPlayer() == GameType.ADVENTURE, "player not in adventure mode in the arena");
+            check(ReturnPoints.get(server).has(player.getUUID()), "return point not saved");
+
+            // Re-entering never overwrites the original return point.
+            ArenaManager.bringIn(player, slot, 1);
+            check(ReturnPoints.get(server).returnPlayer(player), "no return point");
+            check(player.level().dimension().equals(dimBefore), "not returned to the original dimension");
+            check(player.position().distanceTo(before) < 0.01, "not returned to the original position: " + player.position() + " vs " + before);
+            check(player.gameMode.getGameModeForPlayer() == GameType.SURVIVAL, "game mode not restored");
+            check(!ReturnPoints.get(server).has(player.getUUID()), "return point not cleared");
+        } finally {
+            ArenaManager.release(server, slot);
+        }
+        helper.succeed();
+    }
+
+    // ---- Host team check ----
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 60)
+    public void hostChecksEveryTeamMember(GameTestHelper helper) {
+        ServerPlayer a = helper.makeMockServerPlayerInLevel();
+        ServerPlayer b = helper.makeMockServerPlayerInLevel();
+        Registration caught = registerFor(helper, a, "gible level=20");
+
+        Pokemon given = PokemonProperties.Companion.parse("mewtwo level=70").create();
+        CommandTracker.enter("pokegive mewtwo level=70");
+        try {
+            check(PlayerExtensionsKt.party(a).add(given), "party add failed");
+        } finally {
+            CommandTracker.exit();
+        }
+        helper.runAfterDelay(3, () -> {
+            Registration admin = register(helper, a, given);
+            TeamVerifier v = NexusServices.teamVerifier();
+            var reg = helper.getLevel().registryAccess();
+
+            check(v.check(caught, a.getUUID(), TeamVerifier.Strictness.RANKED, reg).ok(), "caught Pokémon rejected for ranked");
+            check(!v.check(caught, b.getUUID(), TeamVerifier.Strictness.PRIVATE, reg).ok(), "someone else's registration accepted");
+            check(v.check(admin, a.getUUID(), TeamVerifier.Strictness.PRIVATE, reg).ok(), "admin-created rejected in a private match");
+            check(!v.check(admin, a.getUUID(), TeamVerifier.Strictness.CASUAL, reg).ok(), "admin-created accepted in casual");
+            check(!v.check(admin, a.getUUID(), TeamVerifier.Strictness.RANKED, reg).ok(), "admin-created accepted in ranked");
+            helper.succeed();
+        });
+    }
+
+    // ---- Full matches ----
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 30000)
+    public void fullMatchIsPlayedRecordedAndVerified(GameTestHelper helper) {
+        var server = helper.getLevel().getServer();
+        ServerPlayer a = helper.makeMockServerPlayerInLevel();
+        ServerPlayer b = helper.makeMockServerPlayerInLevel();
+        Registration chomp = registerFor(helper, a, "garchomp level=100", "earthquake");
+        Registration karp = registerFor(helper, b, "magikarp level=1", "splash");
+        NexusServices.roster().injectRemote(a.getUUID(), List.of(chomp));
+        NexusServices.roster().injectRemote(b.getUUID(), List.of(karp));
+        var aHome = a.position();
+        int karpLevelBefore = karp.snapshot().profile().level();
+
+        MatchService.Match m = MatchService.create(a, b, new MatchRules(MatchRules.GameType.SINGLES, MatchRules.LevelRule.AS_IS),
+                TeamVerifier.Strictness.PRIVATE);
+        var problemsA = MatchService.setTeam(server, m, a.getUUID(), List.of(chomp)); check(problemsA.isEmpty(), "team A rejected: " + problemsA);
+        var problemsB = MatchService.setTeam(server, m, b.getUUID(), List.of(karp)); check(problemsB.isEmpty(), "team B rejected: " + problemsB);
+        // Mock players have no client mod, so no nonces are expected and the battle starts at once.
+        check(m.state() == MatchService.State.BATTLING, "battle did not start, state " + m.state());
+        check(ArenaManager.isInArena(a) && ArenaManager.isInArena(b), "players were not brought to the arena");
+        check(PlayerExtensionsKt.isInBattle(a) && PlayerExtensionsKt.isInBattle(b), "Cobblemon battle not running");
+
+        // A third player can watch through Cobblemon's spectator view; players cannot spectate themselves.
+        ServerPlayer watcher = helper.makeMockServerPlayerInLevel();
+        String spec = com.battlenexus.fabric.match.SpectateService.spectate(watcher, a);
+        check(spec == null, "spectating refused: " + spec);
+        check(com.cobblemon.mod.common.battles.BattleRegistry.getBattle(m.battleId()).getSpectators().contains(watcher.getUUID()), "watcher not a spectator");
+        check(com.battlenexus.fabric.match.SpectateService.spectate(b, a) != null, "a player was allowed to spectate their own match");
+        check(!ArenaManager.isInArena(watcher), "the watcher was moved into the arena");
+
+        driveChoices(helper, m, 0);
+
+        helper.succeedWhen(() -> {
+            MatchRecord r = m.record();
+            check(r != null, "no record yet: " + describe(m));
+            check(r.endReason() == MatchRecord.EndReason.VICTORY, "end reason " + r.endReason());
+            check(a.getUUID().equals(r.winner()), "Garchomp should win, winner=" + r.winner());
+            check(r.replay().status() == MatchRecord.ReplayStatus.VERIFIED, "replay " + r.replay().status() + ": " + r.replay().detail());
+            check(r.seed().seed().length == 4, "seed missing");
+            check(r.replay().inputLog().stream().anyMatch(l -> l.startsWith(">start ") && l.contains("\"seed\"")), "seed not in input log");
+            check(r.participants().get(0).teamSnapshotHashes().get(0).equals(chomp.snapshot().snapshotHash()), "team hash not recorded");
+            // Everyone goes home a few seconds after the result.
+            check(!ArenaManager.isInArena(a) && !ArenaManager.isInArena(b), "players still in the arena");
+            check(a.position().distanceTo(aHome) < 0.01, "player A not returned to where they were");
+            check(MatchService.get(m.id) == null, "match not cleaned up");
+            // The registered snapshot is untouched by the battle.
+            check(karp.snapshot().profile().level() == karpLevelBefore, "registration changed");
+        });
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 30000)
+    public void rankedMatchUsesClausesAndShowdownAcceptsThem(GameTestHelper helper) {
+        var server = helper.getLevel().getServer();
+        ServerPlayer a = helper.makeMockServerPlayerInLevel();
+        ServerPlayer b = helper.makeMockServerPlayerInLevel();
+        Registration chomp = registerFor(helper, a, "garchomp level=100", "earthquake");
+        Registration chomp2 = registerFor(helper, a, "garchomp level=100", "earthquake");
+        Registration karp = registerFor(helper, b, "magikarp level=1", "splash");
+        NexusServices.roster().injectRemote(a.getUUID(), List.of(chomp, chomp2));
+        NexusServices.roster().injectRemote(b.getUUID(), List.of(karp));
+
+        MatchService.Match m = MatchService.create(a, b, new MatchRules(MatchRules.GameType.SINGLES, MatchRules.LevelRule.AS_IS),
+                TeamVerifier.Strictness.RANKED);
+        var clash = MatchService.setTeam(server, m, a.getUUID(), List.of(chomp, chomp2));
+        check(clash.stream().anyMatch(p -> p.startsWith("Species Clause")), "two Garchomp accepted in ranked: " + clash);
+        var problemsA = MatchService.setTeam(server, m, a.getUUID(), List.of(chomp)); check(problemsA.isEmpty(), "team A rejected: " + problemsA);
+        var problemsB = MatchService.setTeam(server, m, b.getUUID(), List.of(karp)); check(problemsB.isEmpty(), "team B rejected: " + problemsB);
+        check(m.state() == MatchService.State.BATTLING, "ranked battle did not start, state " + m.state());
+        driveChoices(helper, m, 0);
+
+        helper.succeedWhen(() -> {
+            MatchRecord r = m.record();
+            check(r != null, "no record yet: " + describe(m));
+            check(r.endReason() == MatchRecord.EndReason.VICTORY && a.getUUID().equals(r.winner()), "unexpected result " + r.endReason() + " " + r.winner());
+            check(r.replay().status() == MatchRecord.ReplayStatus.VERIFIED, "replay " + r.replay().status() + ": " + r.replay().detail());
+            check(r.replay().inputLog().stream().anyMatch(l -> l.startsWith(">start ") && l.contains("Sleep Clause Mod")),
+                    "Sleep Clause Mod not sent to Showdown: " + r.replay().inputLog().get(0));
+            check(MatchService.get(m.id) == null, "match not cleaned up");
+        });
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 30000)
+    public void leavingMidBattleForfeits(GameTestHelper helper) {
+        var server = helper.getLevel().getServer();
+        ServerPlayer a = helper.makeMockServerPlayerInLevel();
+        ServerPlayer b = helper.makeMockServerPlayerInLevel();
+        Registration ra = registerFor(helper, a, "dragonite level=60");
+        Registration rb = registerFor(helper, b, "tyranitar level=60");
+        NexusServices.roster().injectRemote(a.getUUID(), List.of(ra));
+        NexusServices.roster().injectRemote(b.getUUID(), List.of(rb));
+
+        MatchService.Match m = MatchService.create(a, b, MatchRules.DEFAULT, TeamVerifier.Strictness.PRIVATE);
+        var problemsA = MatchService.setTeam(server, m, a.getUUID(), List.of(ra)); check(problemsA.isEmpty(), "team A rejected: " + problemsA);
+        var problemsB = MatchService.setTeam(server, m, b.getUUID(), List.of(rb)); check(problemsB.isEmpty(), "team B rejected: " + problemsB);
+        check(m.state() == MatchService.State.BATTLING, "battle did not start, state " + m.state());
+        UUID leaver = b.getUUID();
+
+        com.battlenexus.fabric.util.ServerScheduler.later(20, srv -> b.connection.disconnect(Component.literal("test leaves")));
+        helper.succeedWhen(() -> {
+            MatchRecord r = m.record();
+            check(r != null, "no record yet: " + describe(m));
+            check(r.endReason() == MatchRecord.EndReason.DISCONNECT, "end reason " + r.endReason());
+            check(a.getUUID().equals(r.winner()), "the player who stayed should win");
+            check(!leaver.equals(r.winner()), "leaver won");
+            check(!ArenaManager.isInArena(a), "remaining player still in the arena");
+        });
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 60)
+    public void cannotStartWithAnIllegalTeamSize(GameTestHelper helper) {
+        var server = helper.getLevel().getServer();
+        ServerPlayer a = helper.makeMockServerPlayerInLevel();
+        ServerPlayer b = helper.makeMockServerPlayerInLevel();
+        Registration one = registerFor(helper, a, "gible level=20");
+        MatchService.Match m = MatchService.create(a, b, new MatchRules(MatchRules.GameType.DOUBLES, MatchRules.LevelRule.LEVEL_50),
+                TeamVerifier.Strictness.PRIVATE);
+        try {
+            check(!MatchService.setTeam(server, m, a.getUUID(), List.of(one)).isEmpty(), "doubles accepted a 1-Pokémon team");
+            check(!MatchService.setTeam(server, m, a.getUUID(), List.of(one, one)).isEmpty(), "duplicate Pokémon accepted");
+            check(m.state() == MatchService.State.PICKING, "match moved on with a bad team");
+        } finally {
+            MatchService.cancel(server, m, "test over");
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 60)
+    public void originServerSignsItsOwnEntriesAndRegistrationCarriesThem(GameTestHelper helper) {
+        ServerPlayer a = helper.makeMockServerPlayerInLevel();
+        var server = helper.getLevel().getServer();
+        String here = com.battlenexus.fabric.provenance.WorldIdentity.get(server).originId(server);
+        java.security.KeyPair kp = com.battlenexus.core.crypto.Ed25519.generate();
+        String pub = com.battlenexus.core.crypto.Ed25519.encodePublic(kp.getPublic());
+        com.battlenexus.fabric.provenance.OriginSigner.activateForTest(here, kp);
+        try {
+            Pokemon p = PokemonProperties.Companion.parse("gible level=20").create();
+            ProvenanceChain chain = ProvenanceChain.empty().append(ProvenanceEntry.Type.ACQUIRE, AcquisitionMethod.CAPTURE,
+                    p.getUuid(), a.getUUID(), here, System.currentTimeMillis(), "cobblemon:gible", 20, "caught here");
+            ProvenanceStore.write(p, chain);
+            var atts = com.battlenexus.fabric.provenance.OriginSigner.read(p);
+            check(atts.size() == 1 && atts.get(0).verifies(chain.entries().get(0), pub), "capture on this server was not signed: " + atts);
+
+            // An entry from another world is not vouched for; writing again does not sign twice.
+            ProvenanceChain more = chain.append(ProvenanceEntry.Type.EVOLVE, null, p.getUuid(), a.getUUID(), "sp:elsewhere",
+                    System.currentTimeMillis(), "cobblemon:gabite", 24, "");
+            ProvenanceStore.write(p, more);
+            ProvenanceStore.write(p, more);
+            check(com.battlenexus.fabric.provenance.OriginSigner.read(p).size() == 1, "signed a foreign entry or signed twice");
+
+            check(PlayerExtensionsKt.party(a).add(p), "party add failed");
+            Registration r = register(helper, a, p);
+            check(r.originAttestations().size() == 1, "registration lost the ORIGIN signature");
+        } finally {
+            com.battlenexus.fabric.provenance.OriginSigner.activateForTest(null, null);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 60)
+    public void megaShowdownItemsNeedTheModEverywhere(GameTestHelper helper) {
+        ServerPlayer a = helper.makeMockServerPlayerInLevel();
+        ServerPlayer b = helper.makeMockServerPlayerInLevel();
+        Registration plain = registerFor(helper, a, "garchomp level=50");
+        var s = plain.snapshot();
+        var pr = s.profile();
+        var withStone = new com.battlenexus.core.model.BattleProfile(pr.species(), pr.form(), pr.level(), pr.nature(), pr.ability(),
+                pr.ivs(), pr.evs(), pr.moves(), "mega_showdown:garchompite", pr.aspects(), pr.shiny());
+        Registration mega = new Registration(com.battlenexus.core.model.PokemonSnapshot.create(s.pokemonUuid(), s.ownerUuid(), s.origin(),
+                s.cobblemonVersion(), s.payload(), withStone, s.provenance(), s.exportedAt()), plain.verdict(), List.of(), plain.registeredAt());
+
+        check(com.battlenexus.fabric.compat.Integrations.teamProblem(List.of(plain), a.getUUID(), b.getUUID()) == null, "plain team refused");
+        check(com.battlenexus.fabric.compat.Integrations.usesMegaShowdown(mega), "mega stone not detected");
+        boolean hostHasIt = net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("mega_showdown");
+        String problem = com.battlenexus.fabric.compat.Integrations.teamProblem(List.of(mega), a.getUUID(), b.getUUID());
+        check(problem != null, "Mega Showdown item allowed although " + (hostHasIt ? "the players did not report it" : "the host lacks the mod"));
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 60)
+    public void onlineMatchNeedsBothPlayersToAgree(GameTestHelper helper) {
+        var server = helper.getLevel().getServer();
+        ServerPlayer a = helper.makeMockServerPlayerInLevel();
+        ServerPlayer b = helper.makeMockServerPlayerInLevel();
+        ServerPlayer c = helper.makeMockServerPlayerInLevel();
+        NexusServices.roster().injectRemote(a.getUUID(), List.of(registerFor(helper, a, "gible level=20")));
+        NexusServices.roster().injectRemote(b.getUUID(), List.of(registerFor(helper, b, "riolu level=20")));
+        NexusServices.roster().injectRemote(c.getUUID(), List.of(registerFor(helper, c, "eevee level=20")));
+        java.util.UUID id = java.util.UUID.randomUUID();
+
+        // One side asking is not enough.
+        check(com.battlenexus.fabric.match.OnlineMatchService.request(server, a, id, b.getUUID(), "singles-50", true) == null, "first request refused");
+        check(MatchService.get(id) == null, "match started with only one player agreeing");
+        // A third player cannot complete someone else's match, and details must agree.
+        check(com.battlenexus.fabric.match.OnlineMatchService.request(server, c, id, a.getUUID(), "singles-50", true) != null, "outsider joined the match");
+        check(com.battlenexus.fabric.match.OnlineMatchService.request(server, b, id, a.getUUID(), "doubles-50", true) != null, "mismatched format accepted");
+        check(MatchService.get(id) == null, "match started on bad agreement");
+
+        // Fresh agreement: both name each other with the same id and format.
+        java.util.UUID id2 = java.util.UUID.randomUUID();
+        com.battlenexus.fabric.match.OnlineMatchService.request(server, a, id2, b.getUUID(), "singles-50", true);
+        check(com.battlenexus.fabric.match.OnlineMatchService.request(server, b, id2, a.getUUID(), "singles-50", true) == null, "agreed request refused");
+        MatchService.Match m = MatchService.get(id2);
+        try {
+            check(m != null, "agreed match did not start");
+            check(m.id.equals(id2), "match does not carry the backend's id");
+            check(m.strictness == TeamVerifier.Strictness.RANKED, "ranked match is not using ranked checks: " + m.strictness);
+            check(m.involves(a.getUUID()) && m.involves(b.getUUID()), "wrong players");
+        } finally {
+            if (m != null) MatchService.cancel(server, m, "test over");
+            com.battlenexus.fabric.match.OnlineMatchService.clear();
+        }
+        helper.succeed();
+    }
+
+    /**
+     * Mock players have no client to answer Showdown's move requests, so the test picks move 1 for
+     * both sides every few ticks until the battle ends, as a player clicking would.
+     */
+    private static void driveChoices(GameTestHelper helper, MatchService.Match m, int round) {
+        com.battlenexus.fabric.util.ServerScheduler.later(10, srv -> {
+            var battle = com.cobblemon.mod.common.battles.BattleRegistry.getBattle(m.battleId());
+            if (m.state() != MatchService.State.BATTLING || round > 2000) return;
+            if (battle == null || battle.getEnded()) return;
+            battle.writeShowdownAction(">p1 move 1");
+            battle.writeShowdownAction(">p2 move 1");
+            driveChoices(helper, m, round + 1);
+        });
+    }
+
+    private static String describe(MatchService.Match m) {
+        var battle = m.battleId() == null ? null : com.cobblemon.mod.common.battles.BattleRegistry.getBattle(m.battleId());
+        if (battle == null) return "state " + m.state() + ", battle not in registry";
+        String dispatch;
+        try {
+            var f = battle.getClass().getDeclaredField("dispatchResult");
+            f.setAccessible(true);
+            Object d = f.get(battle);
+            StringBuilder sb = new StringBuilder(d.getClass().getName()).append('{');
+            for (var df : d.getClass().getDeclaredFields()) {
+                df.setAccessible(true);
+                sb.append(df.getName()).append('=').append(df.get(d)).append(' ');
+            }
+            var q = battle.getClass().getDeclaredField("dispatches");
+            q.setAccessible(true);
+            dispatch = sb.append("} queued=").append(((java.util.Collection<?>) q.get(battle)).size()).toString();
+        } catch (ReflectiveOperationException e) {
+            dispatch = e.toString();
+        }
+        return "dispatch " + dispatch + "; " + describe2(m, battle);
+    }
+
+    private static String describe2(MatchService.Match m, com.cobblemon.mod.common.api.battles.model.PokemonBattle battle) {
+        List<String> msgs = battle.getShowdownMessages();
+        return "state " + m.state() + ", started=" + battle.getStarted() + ", ended=" + battle.getEnded() + ", turn=" + battle.getTurn()
+                + ", showdown state=" + com.battlenexus.fabric.match.ShowdownBridge.debugState(m.battleId());
+    }
+
+    @SuppressWarnings("unused")
+    private static boolean inOverworld(ServerPlayer p) {
+        return p.level().dimension().equals(Level.OVERWORLD);
+    }
+}
+

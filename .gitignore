@@ -1,0 +1,12 @@
+.gradle/
+build/
+*/build/
+run/
+fabric/run/
+out/
+.idea/
+*.iml
+# Built archives and hand-out folders (rebuild them from source)
+*.zip
+test-build/
+fabric/run2/

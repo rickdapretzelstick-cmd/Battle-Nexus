@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "battle_nexus_gametest",
+  "version": "0.0.0",
+  "name": "Battle Nexus GameTests",
+  "description": "In-game tests for Battle Nexus. Development only; not shipped.",
+  "environment": "*",
+  "entrypoints": {
+    "fabric-gametest": ["com.battlenexus.fabric.gametest.BattleNexusGameTests", "com.battlenexus.fabric.gametest.MatchGameTests", "com.battlenexus.fabric.gametest.OnlineFlowGameTests", "com.battlenexus.fabric.gametest.PracticeGameTests", "com.battlenexus.fabric.gametest.LockstepGameTests"]
+  },
+  "mixins": ["battle_nexus_gametest.mixins.json"],
+  "depends": {
+    "battle_nexus": "*",
+    "fabric-gametest-api-v1": "*"
+  }
+}

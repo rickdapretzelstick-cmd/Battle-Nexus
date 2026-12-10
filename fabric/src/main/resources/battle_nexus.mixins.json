@@ -1,0 +1,20 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.battlenexus.fabric.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "BattleActorMixin",
+    "CommandsMixin",
+    "GraalShowdownServiceMixin",
+    "WorldDimensionsMixin",
+    "WorldDimensionsEntryAccessor"
+  ],
+  "client": [
+    "client.IntegratedServerMixin",
+    "client.MinecraftTitleMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

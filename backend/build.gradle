@@ -1,0 +1,37 @@
+// Nexus Backend reference implementation. Plain Java 21 + the JDK's built-in HTTP server, so it
+// runs on any machine or VM with Java. The logic (BackendService) does not depend on the transport,
+// so a serverless adapter can wrap the same class once the platform (decision D5) is chosen.
+plugins {
+    id 'application'
+}
+
+group = project.maven_group
+version = project.mod_version
+
+repositories {
+    mavenCentral()
+}
+
+java {
+    toolchain { languageVersion = JavaLanguageVersion.of(21) }
+}
+
+dependencies {
+    implementation project(':core')
+    implementation "com.google.code.gson:gson:${project.gson_version}"
+
+    testImplementation platform("org.junit:junit-bom:${project.junit_version}")
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+application {
+    mainClass = 'com.battlenexus.backend.BackendMain'
+}
+
+tasks.withType(JavaCompile).configureEach { options.release = 21; options.encoding = 'UTF-8' }
+
+test {
+    useJUnitPlatform()
+    testLogging { events 'passed', 'failed', 'skipped'; exceptionFormat 'full' }
+}

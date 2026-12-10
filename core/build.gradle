@@ -1,0 +1,45 @@
+// Nexus Core: pure Java, no Minecraft classes. Everything here is unit-testable.
+plugins {
+    id 'java-library'
+}
+
+group = project.maven_group
+version = project.mod_version
+
+repositories {
+    mavenCentral()
+}
+
+java {
+    toolchain { languageVersion = JavaLanguageVersion.of(21) }
+}
+
+dependencies {
+    // Provided at runtime by Minecraft 1.21.1 (which ships Gson 2.10.1), so not bundled.
+    compileOnly "com.google.code.gson:gson:${project.gson_version}"
+    testImplementation "com.google.code.gson:gson:${project.gson_version}"
+
+    testImplementation platform("org.junit:junit-bom:${project.junit_version}")
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.withType(JavaCompile).configureEach { options.release = 21; options.encoding = 'UTF-8' }
+
+test {
+    useJUnitPlatform()
+    // -PrealDht=true runs the test that talks to the public BitTorrent DHT (needs internet).
+    systemProperty 'nexus.realDht', findProperty('realDht') ?: 'false'
+    if (findProperty('realDht') == 'true') outputs.upToDateWhen { false }
+    testLogging { events 'passed', 'failed', 'skipped'; exceptionFormat 'full' }
+}
+
+// Builds the public leaderboard from the DHT (run by .github/workflows/leaderboard.yml):
+//   ./gradlew :core:crawl --args="--state site/data --out site"
+tasks.register('crawl', JavaExec) {
+    group = 'battle nexus'
+    description = 'Crawls the DHT for signed match results and writes the leaderboard files.'
+    classpath = sourceSets.main.runtimeClasspath + configurations.compileClasspath
+    mainClass = 'com.battlenexus.core.crawler.Crawler'
+    workingDir = rootProject.projectDir
+}

@@ -1,0 +1,8 @@
+{
+  "hitbox": "player",
+  "names": [
+    "Battle Nexus Registrar"
+  ],
+  "presets": [],
+  "canDespawn": false
+}
