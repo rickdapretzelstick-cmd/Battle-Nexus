@@ -101,6 +101,74 @@ public final class Matchmaker {
     public State state() { return state; }
     public String status() { return status; }
     public String format() { return format; }
+
+    /** Tests: DHT queue entries to act as if this game never saw (to check pairing works one-sided). */
+    public volatile java.util.function.Predicate<InetSocketAddress> ignorePeers = a -> false;
+
+    // The DHT is slow and uneven: one game often sees the other in the queue several seconds before the
+    // reverse, so each side would try alone and give up. Whoever picks a partner also sends them a note
+    // over the brokers ("I'm connecting to you"), and a game that gets one answers at once.
+    private record Nudge(InetSocketAddress from, long window, long at) { }
+    private final java.util.concurrent.ConcurrentLinkedQueue<Nudge> nudges = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private final java.util.function.Consumer<byte[]> onNudge = this::received;
+    private String listening;
+    private static final long NUDGE_MAX_AGE_MS = 15_000;
+
+    static String nudgeTopic(String format, InetSocketAddress who) {
+        return "battle-nexus/v1/q/" + HexFormat.of().formatHex(Rendezvous.sha1(format + "|" + LockstepService.fingerprint() + "|" + who)).substring(0, 24);
+    }
+
+    private void received(byte[] payload) {
+        try {
+            com.google.gson.JsonObject o = com.google.gson.JsonParser.parseString(new String(payload, StandardCharsets.UTF_8)).getAsJsonObject();
+            InetSocketAddress from = new InetSocketAddress(java.net.InetAddress.getByName(o.get("ip").getAsString()), o.get("port").getAsInt());
+            nudges.add(new Nudge(from, o.get("window").getAsLong(), System.currentTimeMillis()));
+        } catch (Exception e) {
+            // Not one of ours.
+        }
+    }
+
+    /** Listens for notes addressed to how the DHT sees us (that can change while searching). */
+    private void listen(InetSocketAddress self) {
+        if (node.bus == null) return;
+        String t = nudgeTopic(format, self);
+        if (t.equals(listening)) return;
+        if (listening != null) node.bus.unsubscribe(listening, onNudge);
+        listening = t;
+        node.bus.subscribe(t, onNudge);
+    }
+
+    private void stopListening() {
+        if (node.bus != null && listening != null) node.bus.unsubscribe(listening, onNudge);
+        listening = null;
+        nudges.clear();
+    }
+
+    private void nudge(InetSocketAddress partner, InetSocketAddress self, long window) {
+        if (node.bus == null) return;
+        com.google.gson.JsonObject o = new com.google.gson.JsonObject();
+        o.addProperty("ip", self.getAddress().getHostAddress());
+        o.addProperty("port", self.getPort());
+        o.addProperty("window", window);
+        node.bus.publish(nudgeTopic(format, partner), o.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** The newest usable note, or null. */
+    private Nudge takeNudge(InetSocketAddress self, long window, Map<InetSocketAddress, Long> skip) {
+        Nudge best = null;
+        for (Nudge n; (n = nudges.poll()) != null; ) {
+            if (System.currentTimeMillis() - n.at() > NUDGE_MAX_AGE_MS || Math.abs(n.window() - window) > 1
+                    || n.from().equals(self) || skip.containsKey(n.from())) continue;
+            best = n;
+        }
+        return best;
+    }
+
+    /** Sleeps, waking early when a note arrives. */
+    private void nap(long ms) throws InterruptedException {
+        long end = System.currentTimeMillis() + ms;
+        while (System.currentTimeMillis() < end && nudges.isEmpty() && !stopRequested) Thread.sleep(25);
+    }
     public NetMatch match() { return match; }
     public MatchReceipt lastReceipt() { return lastReceipt; }
     public ReceiptBook book() { return book; }
@@ -132,6 +200,8 @@ public final class Matchmaker {
             } catch (Throwable t) {
                 BattleNexusMod.LOG.warn("[Battle Nexus] matchmaking stopped", t);
                 finish(State.FAILED, "Matchmaking stopped: " + t.getMessage());
+            } finally {
+                stopListening();
             }
         });
         return null;
@@ -166,21 +236,41 @@ public final class Matchmaker {
                 Thread.sleep(settings.roundMs());
                 continue;
             }
+            listen(self);
             skip.values().removeIf(until -> until < System.currentTimeMillis());
-            List<InetSocketAddress> others = new ArrayList<>();
-            for (InetSocketAddress a : dht.getPeers(key, settings.lookup()).peers()) {
-                if (!dht.isSelf(a) && !a.equals(self) && !skip.containsKey(a)) others.add(a);
+            long pairWindow = window;
+            InetSocketAddress partner;
+            Nudge asked = takeNudge(self, window, skip);
+            if (asked == null) {
+                List<InetSocketAddress> others = new ArrayList<>();
+                for (InetSocketAddress a : dht.getPeers(key, settings.lookup()).peers()) {
+                    if (!dht.isSelf(a) && !a.equals(self) && !skip.containsKey(a) && !ignorePeers.test(a)) others.add(a);
+                }
+                if (stopRequested) break;
+                asked = takeNudge(self, window, skip);
+                if (asked == null) {
+                    partner = pick(self, others, window);
+                    if (partner == null) {
+                        status = others.isEmpty() ? "Looking for players…" : "Waiting for a free player…";
+                        nap(settings.roundMs());
+                        continue;
+                    }
+                    nudge(partner, self, window);
+                    status = "Found someone, connecting…";
+                } else {
+                    partner = null;
+                }
+            } else {
+                partner = null;
             }
-            if (stopRequested) break;
-            InetSocketAddress partner = pick(self, others, window);
-            if (partner == null) {
-                status = others.isEmpty() ? "Looking for players…" : "Waiting for a free player…";
-                Thread.sleep(settings.roundMs());
-                continue;
+            if (asked != null) {
+                partner = asked.from();
+                pairWindow = asked.window();
+                status = "Someone found you, connecting…";
+                BattleNexusMod.LOG.info("[Battle Nexus] a player in the queue asked to connect; answering");
             }
-
-            status = "Found someone, connecting…";
-            UUID matchId = matchId(self, partner, window);
+            UUID matchId = matchId(self, partner, pairWindow);
+            final InetSocketAddress target = partner;
             // A volunteer relay, in case our routers won't let us reach each other directly. Both sides
             // pick the same one from the DHT's list without talking.
             InetSocketAddress relay = node.viaBrokers() ? null : Relays.choose(matchId.toString(), Relays.find(dht, settings.lookup()), List.of(self, partner));
@@ -188,7 +278,7 @@ public final class Matchmaker {
                 ServerPlayer p = server.getPlayerList().getPlayer(playerId);
                 if (p == null || stopRequested) return null;
                 if (LockstepService.problem(p, type) != null) return null;
-                return NetMatch.start(server, p, matchId, null, type, levels, me, installB64, trust, node.matchMux(), node.addressFor(partner), relay,
+                return NetMatch.start(server, p, matchId, null, type, levels, me, installB64, trust, node.matchMux(), node.addressFor(target), relay,
                         settings.options(), r -> { });
             });
             if (m == null) {
@@ -201,7 +291,7 @@ public final class Matchmaker {
                 // Gone, busy with someone else, unreachable, or an account that couldn't be proven: next round.
                 if (stopRequested) break;
                 skip.put(partner, System.currentTimeMillis() + settings.skipMs());
-                status = "They didn't answer. Still looking…";
+                status = "Couldn't connect to them. Still looking…";
                 continue;
             }
 

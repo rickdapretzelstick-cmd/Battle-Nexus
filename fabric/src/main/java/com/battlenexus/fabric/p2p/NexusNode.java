@@ -51,6 +51,8 @@ public final class NexusNode implements AutoCloseable {
     private volatile boolean listedAsRelay;
     private final BrokerDatagrams brokerIo;
     private final PeerMux brokerMux;
+    /** The message brokers, or null when connections go straight over UDP. */
+    public final MessageBus bus;
 
     /** True when matches and invites travel over message brokers (works through any router). */
     public boolean viaBrokers() { return brokerMux != null; }
@@ -79,6 +81,7 @@ public final class NexusNode implements AutoCloseable {
     public NexusNode(DhtClient dht, UnaryOperator<Datagrams> wrap, RelayNode relay, MessageBus bus) {
         this.dht = dht;
         this.mux = new PeerMux(wrap.apply(dht.datagrams()));
+        this.bus = bus;
         if (bus != null) {
             brokerIo = new BrokerDatagrams(bus);
             brokerMux = new PeerMux(brokerIo);

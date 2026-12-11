@@ -899,6 +899,15 @@ public final class LockstepGameTests implements FabricGameTest {
         findMatchDuel(helper, true, false, true);
     }
 
+    /**
+     * In real games the DHT often shows one player to the other seconds before the reverse. Here B never
+     * sees A in the queue at all: A's note over the brokers alone must bring B in.
+     */
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200000)
+    public void findMatchPairsWhenOnlyOnePlayerSeesTheOtherInTheQueue(GameTestHelper helper) {
+        findMatchDuel(helper, true, false, true, true);
+    }
+
     /** Topics in memory, every message delivered twice after a short random delay: like two public brokers. */
     static final class TestBrokers implements com.battlenexus.core.net.MessageBus {
         final java.util.Map<String, List<java.util.function.Consumer<byte[]>>> subs = new java.util.concurrent.ConcurrentHashMap<>();
@@ -950,6 +959,10 @@ public final class LockstepGameTests implements FabricGameTest {
     }
 
     private void findMatchDuel(GameTestHelper helper, boolean blockDirect, boolean remoteSign, boolean viaBrokers) {
+        findMatchDuel(helper, blockDirect, remoteSign, viaBrokers, false);
+    }
+
+    private void findMatchDuel(GameTestHelper helper, boolean blockDirect, boolean remoteSign, boolean viaBrokers, boolean oneSided) {
         var bus = viaBrokers ? new TestBrokers() : null;
         var asked = new java.util.concurrent.atomic.AtomicInteger();
         var server = helper.getLevel().getServer();
@@ -1008,6 +1021,7 @@ public final class LockstepGameTests implements FabricGameTest {
                     mm[i] = new com.battlenexus.fabric.p2p.Matchmaker(server, node, who, keys[i], mojang.trust(),
                             com.battlenexus.fabric.p2p.ReceiptBook.forAccount(books, players[i].getUUID()), settings);
                 }
+                if (oneSided) mm[1].ignorePeers = x -> true;
 
                 s.step = "both press Find a match";
                 String[] why = new String[2];
