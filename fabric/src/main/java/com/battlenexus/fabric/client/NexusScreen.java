@@ -708,6 +708,19 @@ public final class NexusScreen extends Screen {
 
     private static int activeTeam() { return teamState == null ? 0 : teamState.get("active").getAsInt(); }
 
+    /** The chosen partner's key, or "" (then the battle team's first Pokémon stands behind you). */
+    private static String partnerKey() {
+        return teamState == null || !teamState.has("partner") ? "" : teamState.get("partner").getAsString();
+    }
+
+    /** Who actually stands behind you: the chosen partner, else the battle team's first. */
+    private static String effectivePartner() {
+        String k = partnerKey();
+        if (!k.isEmpty()) return k;
+        List<String> t = teamKeys(activeTeam());
+        return t.isEmpty() ? "" : t.get(0);
+    }
+
     private static void setTeamKeys(int team, List<String> keys) {
         JsonObject o = new JsonObject();
         o.addProperty("op", "set");
@@ -781,6 +794,15 @@ public final class NexusScreen extends Screen {
             sendTeamEdit(o);
             rebuildWidgets();
         }).skin("button_green", 12).labelScale(sc(20)).enabled(teamsReady && shown != activeTeam());
+        boolean isPartner = selectedKey != null && selectedKey.equals(partnerKey());
+        button(1170, 176, 1336, 210, isPartner ? "Unset partner" : "Set partner", 0, () -> {
+            JsonObject o = new JsonObject();
+            o.addProperty("op", "partner");
+            o.addProperty("key", isPartner ? "" : selectedKey);
+            if (teamState != null) teamState.addProperty("partner", isPartner ? "" : selectedKey);
+            sendTeamEdit(o);
+            rebuildWidgets();
+        }).skin("button_purple", 10).labelScale(sc(17)).enabled(teamsReady && selectedKey != null);
         button(1100, 556, 1336, 598, "Clear team", 0, () -> {
             setTeamKeys(Math.max(0, shownTeam), List.of());
             rebuildWidgets();
@@ -861,7 +883,7 @@ public final class NexusScreen extends Screen {
         if (regs.size() > cols * rows) {
             String more = (regScroll + 1) + " / " + ((regs.size() + cols - 1) / cols - rows + 1) + "  (scroll)";
             float ms = sc(12);
-            Ui.text(g, font, more, mx(1336) - Math.round(font.width(more) * ms), my(190) - Math.round(4 * ms), M_MUTED, ms, true);
+            Ui.text(g, font, more, mx(1160) - Math.round(font.width(more) * ms), my(190) - Math.round(4 * ms), M_MUTED, ms, true);
         }
         // Teams
         int shown = Math.max(0, shownTeam);
@@ -920,6 +942,7 @@ public final class NexusScreen extends Screen {
             int[] b = teamBox(t);
             item(g, icons.computeIfAbsent(r.key(), k -> Labels.pokemonIcon(r.snapshot().profile())), b[0] + b[2] / 2, b[1] + b[3] / 2 - b[3] / 10, Math.min(b[2], b[3]) * 3 / 5);
             g.fill(b[0] + 2, b[1] + b[3] - 2, b[0] + b[2] - 2, b[1] + b[3], verdictColor(r));
+            if (r.key().equals(effectivePartner())) Skin.star(g, b[0] + 2, b[1] + 2, Math.max(7, b[2] / 5));
             if (Ui.inside(mouseX, mouseY, b[0], b[1], b[2], b[3])) {
                 List<Component> t2 = new ArrayList<>();
                 t2.add(Component.literal(Labels.speciesName(r.snapshot().profile().species())).withStyle(net.minecraft.ChatFormatting.WHITE));
@@ -938,10 +961,14 @@ public final class NexusScreen extends Screen {
                 Ui.sprite(g, "icon_check", b[0] + b[2] - ck - 1, b[1] + 1, ck, ck);
             }
             if (r.key().equals(selectedKey)) outline(g, b[0], b[1], b[2], b[3], Skin.GOLD);
+            boolean partner = r.key().equals(effectivePartner());
+            if (partner) Skin.star(g, b[0] + 2, b[1] + 2, Math.max(7, b[2] / 5));
             if (Ui.inside(mouseX, mouseY, b[0], b[1], b[2], b[3])) {
                 List<Component> t = new ArrayList<>();
                 t.add(Component.literal(Labels.speciesName(r.snapshot().profile().species())).withStyle(net.minecraft.ChatFormatting.WHITE));
                 t.addAll(Labels.registrationLines(r));
+                if (partner) t.add(Component.literal(partnerKey().isEmpty() ? "★ Partner (your battle team's first)" : "★ Your partner: stands behind you in the VS intro")
+                        .withStyle(net.minecraft.ChatFormatting.GOLD));
                 tip = t;
             }
         }

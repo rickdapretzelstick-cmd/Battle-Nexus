@@ -15,7 +15,10 @@
   ],
   "client": [
     "client.IntegratedServerMixin",
-    "client.MinecraftTitleMixin"
+    "client.MinecraftTitleMixin",
+    "client.CameraMixin",
+    "client.GameRendererHandMixin",
+    "client.GuiCrosshairMixin"
   ],
   "injectors": {
     "defaultRequire": 1

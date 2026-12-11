@@ -192,6 +192,22 @@ public final class Skin {
             ".X...X.",
             "..XXX.."};
 
+    private static final String[] STAR = {
+            "...X...",
+            "...X...",
+            "XXXXXXX",
+            ".XXXXX.",
+            "..XXX..",
+            ".XX.XX.",
+            "X.....X"};
+
+    /** A gold star about {@code size} pixels wide (the partner mark), with a dark outline. */
+    public static void star(GuiGraphics g, int x, int y, int size) {
+        int px = Math.max(1, size / 7);
+        art(g, STAR, x + 1, y + 1, px, 'X', 0xFF3A2A06);
+        art(g, STAR, x, y, px, 'X', GOLD);
+    }
+
     /** The Poké Ball, 8 px drawn {@code px} pixels per art pixel. */
     public static void pokeball(GuiGraphics g, int x, int y, int px) {
         art(g, POKEBALL, x, y, px, 'X', 0xFF101215);

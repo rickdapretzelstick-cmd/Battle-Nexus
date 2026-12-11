@@ -164,6 +164,11 @@ public final class PracticeService {
             return Unit.INSTANCE;
         });
         status(p, trainer.name());
+        // VS intro: my partner (or my lead), and the trainer's ace (their last Pokémon) behind them.
+        String myPartner = com.battlenexus.fabric.lockstep.Partners.of(p.getUUID());
+        if (myPartner.isEmpty() && !mine.isEmpty()) myPartner = com.battlenexus.fabric.lockstep.Partners.of(mine.get(0).getEffectedPokemon());
+        com.battlenexus.fabric.lockstep.Intro.send(p, myPartner, trainer.name(),
+                com.battlenexus.fabric.lockstep.Partners.of(theirs.get(theirs.size() - 1).getEffectedPokemon()), npc, "Practice · " + trainer.difficulty().display);
         p.sendSystemMessage(Component.literal("[Battle Nexus] Practice: " + trainer.name() + " (" + trainer.difficulty().display
                 + ") — " + type.displayName + ", " + levels.displayName + ". Nothing you own is changed.").withStyle(ChatFormatting.GOLD));
         return null;

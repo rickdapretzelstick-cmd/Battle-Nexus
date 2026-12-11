@@ -83,6 +83,12 @@ public final class NexusUi {
                     TeamBook.setActive(me, team);
                     notice(p, "Team " + (team + 1) + " is now your battle team.", false);
                 }
+                case "partner" -> {
+                    String k = o.has("key") ? o.get("key").getAsString() : "";
+                    if (!k.isEmpty() && !keys.contains(k)) throw new IllegalArgumentException("only your own registered Pokémon can be your partner");
+                    TeamBook.setPartner(me, k);
+                    notice(p, k.isEmpty() ? "No partner chosen: your battle team's first Pokémon stands behind you." : "Partner set: it stands behind you in the VS intro.", false);
+                }
                 default -> { }
             }
         } catch (RuntimeException e) {

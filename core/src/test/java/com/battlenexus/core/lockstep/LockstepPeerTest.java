@@ -92,6 +92,18 @@ class LockstepPeerTest {
     }
 
     @Test
+    void partnerTravelsInTheHelloAndIsEmptyWhenNotSent() {
+        Pair p = new Pair();
+        p.a.sendHello("Alice", "rules-1", "singles-50", List.of("{\"species\":\"garchomp\"}"), "{\"species\":\"cobblemon:pikachu\",\"aspects\":[]}");
+        p.b.sendHello("Bob", "rules-1", "singles-50", List.of("{\"species\":\"tyranitar\"}"));
+        p.pump();
+        assertEquals("{\"species\":\"cobblemon:pikachu\",\"aspects\":[]}", p.earB.peerHello.partner());
+        assertEquals("", p.earA.peerHello.partner(), "an older game sends no partner");
+        assertNull(p.earA.abort);
+        assertNull(p.earB.abort);
+    }
+
+    @Test
     void seedDiffersBetweenMatches() {
         assertFalse(Arrays.equals(new Pair().handshake().earA.seed, new Pair().handshake().earA.seed));
     }

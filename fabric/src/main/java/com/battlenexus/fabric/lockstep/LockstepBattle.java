@@ -67,6 +67,7 @@ public final class LockstepBattle implements LockstepPeer.Listener {
     private final List<Pokemon> localTeam;
     private List<Pokemon> peerTeam;
     private String peerName = "Opponent";
+    private String peerPartner = "";
     private ArenaManager.Slot slot;
     private NPCEntity npc;
     private PokemonBattle battle;
@@ -99,7 +100,7 @@ public final class LockstepBattle implements LockstepPeer.Listener {
     void begin(ServerPlayer player) {
         List<String> teamJson = new ArrayList<>();
         for (Pokemon p : localTeam) teamJson.add(p.saveToJSON(server.registryAccess(), new JsonObject()).toString());
-        peer.sendHello(player.getGameProfile().getName(), LockstepService.fingerprint(), formatId(), teamJson);
+        peer.sendHello(player.getGameProfile().getName(), LockstepService.fingerprint(), formatId(), teamJson, Partners.of(local));
     }
 
     String formatId() {
@@ -111,6 +112,7 @@ public final class LockstepBattle implements LockstepPeer.Listener {
     @Override
     public void onPeerHello(LockstepPeer.Hello hello) {
         peerName = hello.name();
+        peerPartner = Partners.clean(hello.partner());
         List<Pokemon> team = new ArrayList<>();
         try {
             for (String json : hello.team()) team.add(Pokemon.Companion.loadFromJSON(server.registryAccess(), JsonParser.parseString(json).getAsJsonObject()));
@@ -169,6 +171,9 @@ public final class LockstepBattle implements LockstepPeer.Listener {
             return Unit.INSTANCE;
         });
         phase = Phase.RUNNING;
+        // No partner sent (an older game): their lead Pokémon stands behind them.
+        String theirs = peerPartner.isEmpty() && !peerTeam.isEmpty() ? Partners.of(peerTeam.get(0)) : peerPartner;
+        Intro.send(p, Partners.of(local), peerName, theirs, npc, type.displayName + " · " + levels.displayName);
         p.sendSystemMessage(Component.literal("[Battle Nexus] Online battle vs " + peerName + " (" + type.displayName + ", "
                 + levels.displayName + "). You stay in your own world.").withStyle(ChatFormatting.GOLD));
         applyRemoteChoice();

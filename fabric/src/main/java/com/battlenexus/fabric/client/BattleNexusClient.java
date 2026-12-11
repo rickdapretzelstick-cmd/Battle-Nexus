@@ -88,10 +88,16 @@ public final class BattleNexusClient implements ClientModInitializer {
         net.minecraft.client.KeyMapping openKey = net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper.registerKeyBinding(
                 new net.minecraft.client.KeyMapping("key.battle_nexus.open", com.mojang.blaze3d.platform.InputConstants.Type.KEYSYM,
                         org.lwjgl.glfw.GLFW.GLFW_KEY_N, "key.categories.battle_nexus"));
+        // Battle camera on/off mid-battle: unbound by default (bind it in Controls if wanted).
+        net.minecraft.client.KeyMapping cameraKey = net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper.registerKeyBinding(
+                new net.minecraft.client.KeyMapping("key.battle_nexus.battle_camera", com.mojang.blaze3d.platform.InputConstants.Type.KEYSYM,
+                        com.mojang.blaze3d.platform.InputConstants.UNKNOWN.getValue(), "key.categories.battle_nexus"));
         net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register(mc -> {
             while (openKey.consumeClick()) {
                 if (mc.player != null && mc.screen == null && !TeamPickScreen.reopen()) mc.setScreen(new NexusScreen(0));
             }
+            while (cameraKey.consumeClick()) com.battlenexus.fabric.client.cine.BattleCamera.toggle();
+            com.battlenexus.fabric.client.cine.BattleScene.tick();
         });
         net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents.DISCONNECT.register((h, mc) -> {
             TeamPickScreen.forget();
@@ -102,6 +108,16 @@ public final class BattleNexusClient implements ClientModInitializer {
                 ctx.client().execute(() -> P2PClient.onState(payload.json())));
         ClientPlayNetworking.registerGlobalReceiver(NexusPayloads.P2PSignRequest.TYPE, (payload, ctx) ->
                 ctx.client().execute(() -> P2PClient.onSignRequest(payload.requestId(), payload.data())));
+        ClientPlayNetworking.registerGlobalReceiver(NexusPayloads.BattleIntro.TYPE, (payload, ctx) ->
+                ctx.client().execute(() -> com.battlenexus.fabric.client.cine.VsIntro.start(payload.json())));
+        // The VS intro plays over the HUD, and over any screen (Cobblemon's battle screen opens right away).
+        net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback.EVENT.register((g, delta) -> {
+            if (net.minecraft.client.Minecraft.getInstance().screen == null)
+                com.battlenexus.fabric.client.cine.VsIntro.render(g, delta.getGameTimeDeltaPartialTick(true));
+        });
+        net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.AFTER_INIT.register((mc, screen, w, h) ->
+                net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.afterRender(screen).register((sc, g, mx, my, delta) ->
+                        com.battlenexus.fabric.client.cine.VsIntro.render(g, delta)));
         ClientPlayNetworking.registerGlobalReceiver(NexusPayloads.TeamState.TYPE, (payload, ctx) ->
                 ctx.client().execute(() -> NexusScreen.setTeams(payload.json())));
         ClientPlayNetworking.registerGlobalReceiver(NexusPayloads.PcPage.TYPE, (payload, ctx) ->

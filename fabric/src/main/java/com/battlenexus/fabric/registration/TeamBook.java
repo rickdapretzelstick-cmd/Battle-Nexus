@@ -27,9 +27,20 @@ public final class TeamBook {
 
     public static final int TEAMS = 6, SIZE = 6;
 
-    /** A player's teams (always {@link #TEAMS} lists) and the index of the one used for battles. */
-    public record Book(List<List<String>> teams, int active) {
+    /**
+     * A player's teams (always {@link #TEAMS} lists), the index of the one used for battles, and their
+     * partner (a registration key, "" for none: then the battle team's first Pokémon), shown behind them in
+     * the VS intro.
+     */
+    public record Book(List<List<String>> teams, int active, String partner) {
+        public Book(List<List<String>> teams, int active) { this(teams, active, ""); }
         public List<String> activeTeam() { return teams.get(active); }
+
+        /** The partner's registration key: the chosen one, else the battle team's first, else "". */
+        public String partnerOrDefault() {
+            if (!partner.isEmpty()) return partner;
+            return activeTeam().isEmpty() ? "" : activeTeam().get(0);
+        }
     }
 
     private static final Map<UUID, Book> CACHE = new ConcurrentHashMap<>();
@@ -63,8 +74,10 @@ public final class TeamBook {
             changed |= kept.size() != t.size();
             teams.add(kept);
         }
+        String partner = registeredKeys.contains(b.partner()) ? b.partner() : "";
+        changed |= !partner.equals(b.partner());
         if (!changed) return b;
-        Book n = new Book(List.copyOf(teams), b.active());
+        Book n = new Book(List.copyOf(teams), b.active(), partner);
         save(player, n);
         return n;
     }
@@ -77,7 +90,15 @@ public final class TeamBook {
         if (clean.size() > SIZE) clean = clean.subList(0, SIZE);
         List<List<String>> teams = new ArrayList<>(b.teams());
         teams.set(index, List.copyOf(clean));
-        Book n = new Book(List.copyOf(teams), b.active());
+        Book n = new Book(List.copyOf(teams), b.active(), b.partner());
+        save(player, n);
+        return n;
+    }
+
+    /** Sets the partner ("" = none). */
+    public static synchronized Book setPartner(UUID player, String key) {
+        Book b = get(player);
+        Book n = new Book(b.teams(), b.active(), key == null ? "" : key);
         save(player, n);
         return n;
     }
@@ -85,7 +106,7 @@ public final class TeamBook {
     public static synchronized Book setActive(UUID player, int index) {
         if (index < 0 || index >= TEAMS) throw new IllegalArgumentException("no team " + index);
         Book b = get(player);
-        Book n = new Book(b.teams(), index);
+        Book n = new Book(b.teams(), index, b.partner());
         save(player, n);
         return n;
     }
@@ -93,6 +114,7 @@ public final class TeamBook {
     public static JsonObject toJson(Book b) {
         JsonObject o = new JsonObject();
         o.addProperty("active", b.active());
+        o.addProperty("partner", b.partner());
         JsonArray teams = new JsonArray();
         for (List<String> t : b.teams()) {
             JsonArray a = new JsonArray();
@@ -112,7 +134,8 @@ public final class TeamBook {
             teams.add(List.copyOf(t));
         }
         int active = o.has("active") ? o.get("active").getAsInt() : 0;
-        return new Book(List.copyOf(teams), active < 0 || active >= TEAMS ? 0 : active);
+        String partner = o.has("partner") ? o.get("partner").getAsString() : "";
+        return new Book(List.copyOf(teams), active < 0 || active >= TEAMS ? 0 : active, partner);
     }
 
     private static Book load(UUID player) {

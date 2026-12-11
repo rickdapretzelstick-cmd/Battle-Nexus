@@ -35,7 +35,12 @@ import java.util.function.Consumer;
  */
 public final class LockstepPeer {
 
-    public record Hello(UUID player, String name, String fingerprint, String format, List<String> team) { }
+    /** {@code partner}: cosmetic JSON for the VS intro ("" when the other game sends none). */
+    public record Hello(UUID player, String name, String fingerprint, String format, List<String> team, String partner) {
+        public Hello(UUID player, String name, String fingerprint, String format, List<String> team) {
+            this(player, name, fingerprint, format, team, "");
+        }
+    }
 
     public interface Listener {
         /** Both hellos are in and agree; the peer's team is known. */
@@ -97,10 +102,15 @@ public final class LockstepPeer {
     // ---- outgoing ----
 
     public void sendHello(String name, String fingerprint, String format, List<String> team) {
+        sendHello(name, fingerprint, format, team, "");
+    }
+
+    /** {@code partner}: cosmetic, shown behind this player in the other game's VS intro. */
+    public void sendHello(String name, String fingerprint, String format, List<String> team, String partner) {
         List<Runnable> events = new ArrayList<>();
         synchronized (this) {
             if (localHello != null) throw new IllegalStateException("hello already sent");
-            localHello = new Hello(localPlayer, name, fingerprint, format, List.copyOf(team));
+            localHello = new Hello(localPlayer, name, fingerprint, format, List.copyOf(team), partner == null ? "" : partner);
             JsonObject o = msg("hello");
             o.addProperty("player", localPlayer.toString());
             o.addProperty("name", name);
@@ -109,6 +119,7 @@ public final class LockstepPeer {
             JsonArray t = new JsonArray();
             team.forEach(t::add);
             o.add("team", t);
+            if (partner != null && !partner.isEmpty()) o.addProperty("partner", partner);
             o.addProperty("nonceCommit", SeedProtocol.commitment(nonce));
             send(o);
             checkHellosAgree(events);
@@ -207,7 +218,8 @@ public final class LockstepPeer {
         if (!player.equals(expectedPeer)) { failLocked("hello from the wrong player " + player, events); return; }
         List<String> team = new ArrayList<>();
         o.getAsJsonArray("team").forEach(e -> team.add(e.getAsString()));
-        peerHello = new Hello(player, o.get("name").getAsString(), o.get("fingerprint").getAsString(), o.get("format").getAsString(), team);
+        peerHello = new Hello(player, o.get("name").getAsString(), o.get("fingerprint").getAsString(), o.get("format").getAsString(), team,
+                o.has("partner") ? o.get("partner").getAsString() : "");
         peerNonceCommit = o.get("nonceCommit").getAsString();
         Hello ph = peerHello;
         events.add(() -> listener.onPeerHello(ph));

@@ -290,6 +290,17 @@ public final class NexusPayloads {
     }
 
     /** The player's teams: {"active":i,"teams":[[keys]...]}. */
+    /**
+     * Server → client: play the VS intro. JSON: me {name, partner}, them {name, partner, entity (stand-in id)},
+     * title (format). Partners are {@link com.battlenexus.fabric.lockstep.Partners} JSON or "".
+     */
+    public record BattleIntro(String json) implements CustomPacketPayload {
+        public static final Type<BattleIntro> TYPE = new Type<>(id("battle_intro"));
+        public static final StreamCodec<ByteBuf, BattleIntro> CODEC =
+                StreamCodec.composite(ByteBufCodecs.stringUtf8(MAX_S2C_JSON), BattleIntro::json, BattleIntro::new);
+        @Override public Type<BattleIntro> type() { return TYPE; }
+    }
+
     public record TeamState(String json) implements CustomPacketPayload {
         public static final Type<TeamState> TYPE = new Type<>(id("team_state"));
         public static final StreamCodec<ByteBuf, TeamState> CODEC =
@@ -318,6 +329,7 @@ public final class NexusPayloads {
         PayloadTypeRegistry.playS2C().register(PcPage.TYPE, PcPage.CODEC);
         PayloadTypeRegistry.playC2S().register(TeamEdit.TYPE, TeamEdit.CODEC);
         PayloadTypeRegistry.playS2C().register(TeamState.TYPE, TeamState.CODEC);
+        PayloadTypeRegistry.playS2C().register(BattleIntro.TYPE, BattleIntro.CODEC);
         PayloadTypeRegistry.playC2S().register(RegisterPc.TYPE, RegisterPc.CODEC);
         PayloadTypeRegistry.playC2S().register(P2PHello.TYPE, P2PHello.CODEC);
         PayloadTypeRegistry.playC2S().register(P2PAction.TYPE, P2PAction.CODEC);

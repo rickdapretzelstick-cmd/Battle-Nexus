@@ -1064,6 +1064,28 @@ public final class LockstepGameTests implements FabricGameTest {
         helper.succeed();
     }
 
+    // ======== VS intro partner ========
+
+    /** The partner defaults to the battle team's first, can be set to another registered Pokémon, and only to your own. */
+    @GameTest(template = EMPTY_STRUCTURE)
+    public void partnerDefaultsToTheLeadAndOnlyYourOwnRegisteredCanBeChosen(GameTestHelper helper) {
+        ServerPlayer p = helper.makeMockServerPlayerInLevel();
+        List<Pokemon> team = alpha();
+        giveTeam(p, team);
+        var book = com.battlenexus.fabric.registration.TeamBook.get(p.getUUID());
+        String lead = team.get(0).getSpecies().getResourceIdentifier().toString();
+        String second = team.get(1).getSpecies().getResourceIdentifier().toString();
+        check(com.battlenexus.fabric.lockstep.Partners.of(p.getUUID()).contains(lead), "default partner isn't the lead: " + com.battlenexus.fabric.lockstep.Partners.of(p.getUUID()));
+        com.battlenexus.fabric.menu.NexusUi.editTeams(p, "{\"op\":\"partner\",\"key\":\"" + book.activeTeam().get(1) + "\"}");
+        check(com.battlenexus.fabric.lockstep.Partners.of(p.getUUID()).contains(second), "chosen partner not used: " + com.battlenexus.fabric.lockstep.Partners.of(p.getUUID()));
+        com.battlenexus.fabric.menu.NexusUi.editTeams(p, "{\"op\":\"partner\",\"key\":\"someone-elses-key\"}");
+        check(com.battlenexus.fabric.lockstep.Partners.of(p.getUUID()).contains(second), "a key that isn't yours replaced the partner");
+        check(com.battlenexus.fabric.lockstep.Partners.clean("{\"species\":\"../../evil\"}").isEmpty(), "a bad species from another game got through");
+        com.battlenexus.fabric.menu.NexusUi.editTeams(p, "{\"op\":\"partner\",\"key\":\"\"}");
+        check(com.battlenexus.fabric.lockstep.Partners.of(p.getUUID()).contains(lead), "unsetting didn't fall back to the lead");
+        helper.succeed();
+    }
+
     // ======== No free loot: battle Pokémon that faint drop nothing ========
 
     /**
