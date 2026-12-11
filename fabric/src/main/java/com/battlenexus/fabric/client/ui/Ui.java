@@ -35,9 +35,9 @@ public final class Ui {
         g.fill(x, y + h - 1, x + w, y + h, ACCENT);
     }
 
-    /** A card from the mockup (nine-sliced). */
+    /** A card (drawn, see {@link Skin}). */
     public static void card(GuiGraphics g, int x, int y, int w, int h) {
-        slice9(g, "card", x, y, w, h, 16, Math.max(3, Math.min(7, Math.min(w, h) / 6)));
+        Skin.card(g, x, y, w, h);
     }
 
     // ---- textures cut from the UI mockup (tools/ui/slice_mockup.py) ----
@@ -75,8 +75,12 @@ public final class Ui {
         com.mojang.blaze3d.systems.RenderSystem.disableBlend();
     }
 
-    /** The whole texture stretched over the box. */
+    /** The named piece over the box, drawn by {@link Skin} (the mockup textures are gone). */
     public static void sprite(GuiGraphics g, String name, int x, int y, int w, int h) {
+        sprite(g, name, x, y, w, h, 1f, 1f, 1f);
+    }
+
+    private static void textureSprite(GuiGraphics g, String name, int x, int y, int w, int h) {
         if (w <= 0 || h <= 0) return;
         int[] s = size(name);
         begin();
@@ -84,11 +88,26 @@ public final class Ui {
         end();
     }
 
-    /** Tinted (multiplied) version of {@link #sprite}. */
+    /** {@link #sprite}; a tint below 1 means dimmed (offline) or, for a waiting step, failed. */
     public static void sprite(GuiGraphics g, String name, int x, int y, int w, int h, float r, float gr, float b) {
-        g.setColor(r, gr, b, 1f);
-        sprite(g, name, x, y, w, h);
-        g.setColor(1f, 1f, 1f, 1f);
+        if (w <= 0 || h <= 0) return;
+        boolean dim = r < 1f || gr < 1f || b < 1f;
+        switch (name) {
+            case "slot" -> Skin.slot(g, x, y, w, h, true, false, false);
+            case "field" -> Skin.well(g, x, y, w, h);
+            case "icon_check" -> Skin.check(g, x, y, Math.min(w, h));
+            case "icon_online" -> Skin.onlineDot(g, x, y, Math.min(w, h), !dim);
+            case "icon_cycle" -> Skin.cycle(g, x, y, Math.max(1, Math.min(w, h) / 7), 0xFFFFFFFF);
+            case "dot_done" -> Skin.step(g, x + w / 2, y + h / 2, Math.min(w, h), "done");
+            case "dot_active" -> Skin.step(g, x + w / 2, y + h / 2, Math.min(w, h), "now");
+            case "dot_pending" -> Skin.step(g, x + w / 2, y + h / 2, Math.min(w, h), dim ? "failed" : "waiting");
+            case "badge_flagged" -> Skin.chip(g, Minecraft.getInstance().font, x, y, w, h, 0xFFB34A2A, "Flagged");
+            default -> {
+                g.setColor(r, gr, b, 1f);
+                textureSprite(g, name, x, y, w, h);
+                g.setColor(1f, 1f, 1f, 1f);
+            }
+        }
     }
 
     /** Stretched sideways only between the end caps ({@code cap} texture pixels each), as buttons are. */
@@ -123,13 +142,9 @@ public final class Ui {
         end();
     }
 
-    /** Text at a scale, drawn with the mockup's soft shadow. */
+    /** Text at a scale, rounded down so it stays pixel-exact (see {@link Skin#crisp}). */
     public static void text(GuiGraphics g, Font font, String s, int x, int y, int color, float scale, boolean shadow) {
-        g.pose().pushPose();
-        g.pose().translate(x, y, 0);
-        g.pose().scale(scale, scale, 1f);
-        g.drawString(font, s, 0, 0, color, shadow);
-        g.pose().popPose();
+        Skin.text(g, font, s, x, y, color, scale, shadow);
     }
 
     /** The button texture from the mockup closest to a colour (buttons keep their colour, get the mockup's look). */
@@ -303,7 +318,20 @@ public final class Ui {
         @Override
         protected void renderWidget(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
             int x = getX(), y = getY(), w = getWidth(), h = getHeight();
-            String tex = skin != null ? (selected && skinOn != null ? skinOn : skin) : skinFor(idle != null ? idle : color);
+            Font f = Minecraft.getInstance().font;
+            if (bakedLabel) { // a tab
+                Skin.tab(g, f, x, y, w, h, getMessage().getString(), selected, active && isHoveredOrFocused(), labelScale);
+                return;
+            }
+            String named = skin != null ? skin : skinFor(idle != null ? idle : color);
+            if (named != null) {
+                int c = Skin.colorOf(named);
+                if (tint < 1f) c = Skin.shade(c, tint);
+                Skin.button(g, f, x, y, w, h, c, getMessage().getString(), labelScale, active, active && isHoveredOrFocused(),
+                        selected, icon == null ? null : "cycle");
+                return;
+            }
+            String tex = null;
             if (tex != null) {
                 float k = !active ? 0.45f : tint;
                 g.setColor(k, k, k, 1f);

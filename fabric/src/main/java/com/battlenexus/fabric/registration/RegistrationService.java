@@ -42,6 +42,11 @@ public final class RegistrationService {
     public record Accepted(Registration registration, boolean replacedExisting) implements Result {}
     public record Rejected(String reason, List<String> details) implements Result {}
 
+    private static BattleProfile withoutAspects(BattleProfile p) {
+        return new BattleProfile(p.species(), p.form(), p.level(), p.nature(), p.ability(), p.ivs(), p.evs(),
+                p.moves(), p.heldItem(), java.util.Set.of(), p.shiny());
+    }
+
     public Result register(MinecraftServer server, UUID playerId, Pokemon pokemon) {
         if (pokemon.isBattleClone()) {
             return new Rejected("Battle copies cannot be registered.", List.of());
@@ -64,7 +69,9 @@ public final class RegistrationService {
         } catch (RuntimeException e) {
             return new Rejected("This Pokémon could not be serialized safely.", List.of(e.toString()));
         }
-        if (!decodedProfile.equals(profile)) {
+        // Aspects are looks (alpha marks, patterns) that some mods compute when a Pokémon loads rather than
+        // save with it: a difference there alone doesn't change the battle, so it doesn't block registering.
+        if (!withoutAspects(decodedProfile).equals(withoutAspects(profile))) {
             return new Rejected("Serialization round-trip changed this Pokémon; not registering it.",
                     List.of("before: " + profile.canonical(), "after:  " + decodedProfile.canonical()));
         }

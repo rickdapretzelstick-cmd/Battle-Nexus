@@ -5,6 +5,7 @@ import com.battlenexus.core.match.MatchRules;
 import com.battlenexus.core.model.Registration;
 import com.battlenexus.fabric.NexusServices;
 import com.battlenexus.fabric.client.ui.Ui;
+import com.battlenexus.fabric.client.ui.Skin;
 import com.battlenexus.fabric.menu.Labels;
 import com.battlenexus.fabric.net.NexusPayloads;
 import com.battlenexus.fabric.practice.PracticeTeams;
@@ -113,9 +114,15 @@ public final class NexusScreen extends Screen {
         return py + Math.round((mockY - MOCK_Y) * ph / (float) MOCK_H);
     }
 
-    /** The scale that makes the 7-pixel font as tall as {@code mockPx} mockup pixels. */
+    /** The scale that makes the 7-pixel font as tall as {@code mockPx} mockup pixels, kept pixel-exact. */
     private float sc(int mockPx) {
-        return Math.max(0.5f, mockPx * ph / (float) MOCK_H / 7f);
+        return Skin.crisp(Math.max(0.5f, mockPx * ph / (float) MOCK_H / 7f));
+    }
+
+    /** A gold card heading, its middle on mockup row {@code y}. */
+    private void heading(GuiGraphics g, String s, int x, int y) {
+        float k = sc(22);
+        Ui.text(g, font, s, mx(x), my(y) - Math.round(3.5f * k), Skin.GOLD, k, true);
     }
 
     private Ui.FlatButton button(int x0, int y0, int x1, int y1, String label, int color, Runnable action) {
@@ -143,7 +150,7 @@ public final class NexusScreen extends Screen {
             button(TAB_X[i][0] - 1, 92, TAB_X[i][1] + 2, 152, TABS[i], 0, () -> {
                 tab = t;
                 rebuildWidgets();
-            }).baked("tab_" + i + "_off", "tab_" + i + "_on").selected(i == tab);
+            }).baked("tab_" + i + "_off", "tab_" + i + "_on").labelScale(sc(24)).selected(i == tab);
         }
         addRenderableWidget(new HitArea(mx(1316), my(35), mx(1361) - mx(1316), my(79) - my(35), "Close", this::onClose));
 
@@ -185,7 +192,8 @@ public final class NexusScreen extends Screen {
     @Override
     public void renderBackground(GuiGraphics g, int mouseX, int mouseY, float pt) {
         super.renderBackground(g, mouseX, mouseY, pt);
-        Ui.sprite(g, "frame", px, py, pw, ph);
+        Skin.frame(g, font, px, py, pw, ph, my(86) - py, my(156));
+        Skin.close(g, mx(1316), my(37), mx(1361) - mx(1316), my(77) - my(37), Ui.inside(mouseX, mouseY, mx(1316), my(35), mx(1361) - mx(1316), my(79) - my(35)));
         switch (view()) {
             case PLAY_TAB -> drawPlay(g);
             case TEAM_TAB -> drawTeamBack(g);
@@ -305,7 +313,25 @@ public final class NexusScreen extends Screen {
     }
 
     private void drawFind(GuiGraphics g) {
-        Ui.sprite(g, "find", mx(309), my(155), mx(1362) - mx(309), my(620) - my(155));
+        // Three cards, drawn (they were one picture with the headings baked in).
+        Ui.card(g, mx(309), my(163), mx(821) - mx(309), my(613) - my(163));
+        Ui.card(g, mx(834), my(165), mx(1357) - mx(834), my(367) - my(165));
+        Ui.card(g, mx(834), my(380), mx(1357) - mx(834), my(615) - my(380));
+        heading(g, "Your results", 854, 189);
+        g.fill(mx(1079), my(208), mx(1079) + 1, my(246), Skin.RULE);
+        Ui.text(g, font, "Your team", mx(854), my(270) - Math.round(3.5f * sc(18)), Skin.MUTED, sc(18), true);
+        for (int i = 0; i < 6; i++) {
+            Skin.slot(g, mx(SLOT_X[i][0]), my(286), mx(SLOT_X[i][1]) - mx(SLOT_X[i][0]), my(352) - my(286), party(i) == null, false, false);
+        }
+        heading(g, "Ladder · " + findType.displayName + " " + findLevel.displayName, 852, 402);
+        float hs = sc(16);
+        for (String[] col : new String[][]{{"#", "866"}, {"Player", "934"}, {"Rating", "1142"}, {"W / L", "1222"}}) {
+            int cx = mx(Integer.parseInt(col[1]));
+            if (col[0].equals("#")) cx -= Math.round(font.width("#") * Skin.crisp(hs) / 2);
+            Ui.text(g, font, col[0], cx, my(431) - Math.round(3.5f * hs), Skin.FAINT, hs, false);
+        }
+        g.fill(mx(852), my(444), mx(1340), my(444) + 1, Skin.RULE);
+        String[] steps = {"Connect", "Verify", "Battle", "Sign"};
         String stage = P2PClient.findStage(), peer = P2PClient.findPeer();
 
         // Progress: connecting → accounts proven → battle → signing result.
@@ -354,10 +380,22 @@ public final class NexusScreen extends Screen {
             }
         }
 
+        for (int i = 0; i < 4; i++) {
+            int col = current >= 0 && i <= current ? Skin.TEXT : Skin.MUTED;
+            int sw = Math.round(font.width(steps[i]) * Skin.crisp(hs));
+            Ui.text(g, font, steps[i], mx(STEP_X[i]) - sw / 2, my(430) - Math.round(3.5f * hs), col, hs, true);
+        }
+        g.fill(mx(330), my(540), mx(802), my(540) + 1, Skin.RULE);
+        String foot = "No server needed: you stay in your world.";
+        int fw = Math.round(font.width(foot) * Skin.crisp(hs));
+        Ui.text(g, font, Ui.clip(font, foot, mx(800) - mx(330)), mx(563) - Math.min(fw, mx(800) - mx(330)) / 2, my(568) - 4, Skin.FAINT, hs, false);
+        String link = "Full ladder on the web →";
+        int lw = font.width(link);
+        g.drawString(font, link, mx(1345) - lw, my(600) - 4, Skin.LINK, false);
         String line;
         String why = P2PClient.unavailable();
         if (!peer.isEmpty() && current >= 2 && current <= 4) {
-            line = (current == 4 ? "Played: " : "Playing: ") + peer + "  ·  account verified by Mojang";
+            line = (current == 4 ? "Played " : "Playing ") + peer + " · verified by Mojang";
         } else if (!P2PClient.findStatus().isEmpty()) {
             line = P2PClient.findStatus();
         } else if (why != null) {
@@ -384,9 +422,7 @@ public final class NexusScreen extends Screen {
         }
 
         // The public ladder.
-        float ts = sc(22);
-        Ui.text(g, font, findType.displayName + " " + findLevel.displayName, mx(966), my(400) - Math.round(4 * ts), 0xFFFFFFFF, ts, true);
-        drawLadderRows(g, P2PClient.ladder(findFormat()), ROW_Y, 866, 933, 1135, 1142, 1237, 1300);
+        drawLadderRows(g, P2PClient.ladder(findFormat()), ROW_Y, 866, 933, 1135, 1142, 1222, 1300);
         linkX = mx(1168);
         linkY = my(595);
         linkW = mx(1350) - linkX;
@@ -512,7 +548,7 @@ public final class NexusScreen extends Screen {
         int on = 0;
         for (var e : friends) if (e.getAsJsonObject().get("online").getAsBoolean() && !e.getAsJsonObject().has("request")) on++;
         float hs = sc(22);
-        Ui.text(g, font, P2PClient.friendsChecked() ? "Friends (" + on + " online)" : "Friends", mx(333), my(190) - Math.round(4 * hs), 0xFFFFFFFF, hs, true);
+        Ui.text(g, font, P2PClient.friendsChecked() ? "Friends (" + on + " online)" : "Friends", mx(333), my(190) - Math.round(4 * hs), Skin.GOLD, hs, true);
         String why = P2PClient.unavailable();
         if (why != null || !P2PClient.friendsReady()) {
             String t = why != null ? why : P2PClient.starting() ? "Getting your account's Mojang certificate…"
@@ -533,7 +569,7 @@ public final class NexusScreen extends Screen {
             int y0 = FRIEND_Y + (i - friendScroll) * FRIEND_PITCH;
             boolean online = f.get("online").getAsBoolean();
             if (f.get("uuid").getAsString().equals(String.valueOf(selectedFriend))) {
-                outline(g, mx(333), my(y0), mx(800) - mx(333), my(y0 + FRIEND_H) - my(y0), 0xFFFFFFFF);
+                { g.fill(mx(333), my(y0), mx(800), my(y0 + FRIEND_H), 0xFF232C37); g.fill(mx(333), my(y0), mx(333) + 2, my(y0 + FRIEND_H), Skin.GOLD); }
             }
             int ic = mx(364) - mx(345);
             if (online) Ui.sprite(g, "icon_online", mx(345), my(y0 + 12), ic, ic);
@@ -798,7 +834,7 @@ public final class NexusScreen extends Screen {
             Ui.text(g, font, of, (mx(393) + mx(740) - Math.round(font.width(of) * os)) / 2, my(213), M_MUTED, os, true);
         }
         List<Registration> regs = registrations();
-        Ui.text(g, font, "Registered (" + regs.size() + ")", mx(853), my(190) - Math.round(4 * hs), 0xFFFFFFFF, hs, true);
+        Ui.text(g, font, "Registered (" + regs.size() + ")", mx(853), my(190) - Math.round(4 * hs), Skin.GOLD, hs, true);
         for (int i = 0; i < pcSize(); i++) {
             int[] b = pcBox(i);
             Ui.sprite(g, "slot", b[0], b[1], b[2], b[3]);
@@ -864,7 +900,7 @@ public final class NexusScreen extends Screen {
                     int c = Math.max(6, b[2] / 4);
                     Ui.sprite(g, "icon_check", b[0] + b[2] - c - 1, b[1] + 1, c, c);
                 }
-                if (slot == selectedSlot) outline(g, b[0], b[1], b[2], b[3], 0xFFFFFFFF);
+                if (slot == selectedSlot) outline(g, b[0], b[1], b[2], b[3], Skin.GOLD);
                 if (Ui.inside(mouseX, mouseY, b[0], b[1], b[2], b[3])) {
                     List<Component> t = new ArrayList<>();
                     t.add(Component.literal(s.get("name").getAsString() + "  Lv. " + s.get("level").getAsInt()));
@@ -901,7 +937,7 @@ public final class NexusScreen extends Screen {
                 int ck = Math.max(6, b[2] / 4);
                 Ui.sprite(g, "icon_check", b[0] + b[2] - ck - 1, b[1] + 1, ck, ck);
             }
-            if (r.key().equals(selectedKey)) outline(g, b[0], b[1], b[2], b[3], 0xFFFFFFFF);
+            if (r.key().equals(selectedKey)) outline(g, b[0], b[1], b[2], b[3], Skin.GOLD);
             if (Ui.inside(mouseX, mouseY, b[0], b[1], b[2], b[3])) {
                 List<Component> t = new ArrayList<>();
                 t.add(Component.literal(Labels.speciesName(r.snapshot().profile().species())).withStyle(net.minecraft.ChatFormatting.WHITE));
@@ -1037,8 +1073,8 @@ public final class NexusScreen extends Screen {
         Ui.card(g, mx(313), my(166), mx(640) - mx(313), my(611) - my(166));
         Ui.card(g, mx(655), my(166), mx(1354) - mx(655), my(611) - my(166));
         float hs = sc(22);
-        Ui.text(g, font, "AI Difficulty:", mx(333), my(190) - Math.round(4 * hs), 0xFFFFFFFF, hs, true);
-        Ui.text(g, font, "Trainers:", mx(673), my(190) - Math.round(4 * hs), 0xFFFFFFFF, hs, true);
+        Ui.text(g, font, "AI Difficulty:", mx(333), my(190) - Math.round(4 * hs), Skin.GOLD, hs, true);
+        Ui.text(g, font, "Trainers:", mx(673), my(190) - Math.round(4 * hs), Skin.GOLD, hs, true);
         List<net.minecraft.util.FormattedCharSequence> lines = font.split(Component.literal(practiceDifficulty.blurb), mx(622) - mx(332));
         for (int i = 0; i < Math.min(3, lines.size()); i++) g.drawString(font, lines.get(i), mx(333), my(440) + i * 10, M_MUTED, false);
         List<PracticeTeams.Trainer> choices = trainerChoices();
@@ -1077,7 +1113,7 @@ public final class NexusScreen extends Screen {
                 item(g, speciesIcon(c.team().get(0).species()), x + w / 2, y + h / 2 - h / 10, Math.min(w, h) * 3 / 5);
             }
             String id = c == null ? "random:" + practiceDifficulty.name() : c.id();
-            if (id.equals(practiceTrainer)) outline(g, x, y, w, h, 0xFFFFFFFF);
+            if (id.equals(practiceTrainer)) outline(g, x, y, w, h, Skin.GOLD);
             String name = c == null ? "Random" : c.name();
             g.drawCenteredString(font, Ui.clip(font, name, w + 10), x + w / 2, y + h + 3, id.equals(practiceTrainer) ? 0xFFFFFFFF : M_MUTED);
             if (Ui.inside(mouseX, mouseY, x, y, w, h)) tip = List.of(Component.literal(c == null ? "A random " + practiceDifficulty.display + " trainer" : c.name()));
@@ -1184,9 +1220,9 @@ public final class NexusScreen extends Screen {
         Ui.card(g, mx(313), my(166), mx(1354) - mx(313), my(611) - my(166));
         float hs = sc(20);
         int hy = my(196) - Math.round(4 * hs);
-        Ui.text(g, font, "Opponent", mx(340), hy, 0xFFFFFFFF, hs, true);
-        Ui.text(g, font, "Result", mx(880), hy, 0xFFFFFFFF, hs, true);
-        Ui.text(g, font, "Date", mx(1110), hy, 0xFFFFFFFF, hs, true);
+        Ui.text(g, font, "Opponent", mx(340), hy, Skin.GOLD, hs, true);
+        Ui.text(g, font, "Result", mx(880), hy, Skin.GOLD, hs, true);
+        Ui.text(g, font, "Date", mx(1110), hy, Skin.GOLD, hs, true);
         g.fill(mx(333), my(214), mx(1336), my(214) + 1, M_RULE);
         List<HistoryRow> rows = historyRows();
         if (rows.isEmpty()) {

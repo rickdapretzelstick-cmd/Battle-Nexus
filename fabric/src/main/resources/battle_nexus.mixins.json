@@ -8,6 +8,7 @@
     "CommandsMixin",
     "GraalShowdownServiceMixin",
     "PokemonEntityDropsMixin",
+    "PokemonDeathDropsMixin",
     "LivingEntityStandInMixin",
     "WorldDimensionsMixin",
     "WorldDimensionsEntryAccessor"

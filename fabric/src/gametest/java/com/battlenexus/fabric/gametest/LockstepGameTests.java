@@ -1094,6 +1094,8 @@ public final class LockstepGameTests implements FabricGameTest {
     /** A wild Pokémon holding a diamond, beaten by {@code killer} at {@code at}. */
     private static void killWildHolder(net.minecraft.server.level.ServerLevel level, net.minecraft.core.BlockPos at, ServerPlayer killer) {
         level.getChunk(at.getX() >> 4, at.getZ() >> 4);
+        // Kept ticking, so the faint animation finishes and Cobblemon's after-animation drops run, as in a real battle.
+        level.setChunkForced(at.getX() >> 4, at.getZ() >> 4, true);
         Pokemon p = PokemonProperties.Companion.parse("pikachu level=30").create();
         p.swapHeldItem(new ItemStack(net.minecraft.world.item.Items.DIAMOND), false, false);
         var e = new com.cobblemon.mod.common.entity.pokemon.PokemonEntity(level, p, com.cobblemon.mod.common.CobblemonEntities.POKEMON);
