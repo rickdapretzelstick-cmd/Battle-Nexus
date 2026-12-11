@@ -120,14 +120,13 @@ public final class PracticeService {
 
         ArenaManager.Slot slot;
         try {
-            slot = ArenaManager.allocate(p.server);
+            slot = com.battlenexus.fabric.arena.StadiumShow.prepare(p);
         } catch (RuntimeException e) {
             BattleNexusMod.LOG.error("[Battle Nexus] could not prepare the arena for practice", e);
             return "The arena could not be prepared: " + e.getMessage();
         }
         Session s = new Session(p.getUUID(), trainer, slot);
         SESSIONS.put(p.getUUID(), s);
-        ArenaManager.bringIn(p, slot, 0);
 
         BattleFormat base = type == MatchRules.GameType.DOUBLES
                 ? BattleFormat.Companion.getGEN_9_DOUBLES() : BattleFormat.Companion.getGEN_9_SINGLES();
@@ -142,6 +141,28 @@ public final class PracticeService {
             return "The practice trainer could not be placed in the arena.";
         }
         s.npc = npc;
+        // The stadium show plays first (or nothing, in mode OFF: then the battle starts right here, as before).
+        final MatchRules.GameType fType = type;
+        final MatchRules.LevelRule fLevels = levels;
+        final String[] err = {null};
+        com.battlenexus.fabric.arena.StadiumShow.run(p, slot, 0, npc, () -> {
+            ServerPlayer now = p.server.getPlayerList().getPlayer(s.player);
+            String why = SESSIONS.get(s.player) != s ? "The practice battle was called off."
+                    : now == null ? "You left before the battle started." : beginBattle(now, s, trainer, fType, fLevels, format, mine, theirs, npc);
+            if (why != null) {
+                err[0] = why;
+                if (SESSIONS.get(s.player) == s) abandon(p.server, s);
+                if (now != null) now.sendSystemMessage(Component.literal("[Battle Nexus] " + why).withStyle(ChatFormatting.RED));
+            }
+        });
+        // Mode OFF ran it synchronously: report a failure the way start() always has.
+        if (err[0] != null && !com.battlenexus.fabric.arena.StadiumShow.isRunning(p.getUUID())) return err[0];
+        return null;
+    }
+
+    private static String beginBattle(ServerPlayer p, Session s, PracticeTeams.Trainer trainer, MatchRules.GameType type, MatchRules.LevelRule levels,
+                                      BattleFormat format, List<BattlePokemon> mine, List<BattlePokemon> theirs, NPCEntity npc) {
+        if (PlayerExtensionsKt.isInBattle(p)) return "You are already in a battle.";
         PlayerBattleActor player = new PlayerBattleActor(p.getUUID(), mine);
         NPCBattleActor ai = new NPCBattleActor(npc, theirs, Math.max(0, trainer.difficulty().skill), trainer.difficulty().ai());
         BattleStartResult result;
@@ -149,11 +170,9 @@ public final class PracticeService {
             result = BattleRegistry.startBattle(format, new BattleSide(player), new BattleSide(ai), false);
         } catch (RuntimeException e) {
             BattleNexusMod.LOG.error("[Battle Nexus] practice battle failed to start", e);
-            abandon(p.server, s);
             return "The battle failed to start: " + e;
         }
         if (!(result instanceof SuccessfulBattleStart ok)) {
-            abandon(p.server, s);
             return "Cobblemon refused to start the battle: "
                     + (result instanceof ErroredBattleStart err ? err.getErrors().toString() : String.valueOf(result));
         }
@@ -197,6 +216,7 @@ public final class PracticeService {
     /** Sends the player home and frees the stadium. */
     private static void abandon(MinecraftServer server, Session s) {
         if (!SESSIONS.remove(s.player, s)) return;
+        com.battlenexus.fabric.arena.StadiumShow.cancel(s.player);
         if (s.battle != null && !s.battle.getEnded()) {
             try { s.battle.stop(); } catch (RuntimeException ignored) { }
         }

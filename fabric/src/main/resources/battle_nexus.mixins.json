@@ -18,7 +18,8 @@
     "client.MinecraftTitleMixin",
     "client.CameraMixin",
     "client.GameRendererHandMixin",
-    "client.GuiCrosshairMixin"
+    "client.GuiCrosshairMixin",
+    "client.KeyboardInputMixin"
   ],
   "injectors": {
     "defaultRequire": 1

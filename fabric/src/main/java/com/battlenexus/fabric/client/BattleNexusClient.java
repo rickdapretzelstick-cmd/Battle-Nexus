@@ -92,28 +92,43 @@ public final class BattleNexusClient implements ClientModInitializer {
         net.minecraft.client.KeyMapping cameraKey = net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper.registerKeyBinding(
                 new net.minecraft.client.KeyMapping("key.battle_nexus.battle_camera", com.mojang.blaze3d.platform.InputConstants.Type.KEYSYM,
                         com.mojang.blaze3d.platform.InputConstants.UNKNOWN.getValue(), "key.categories.battle_nexus"));
+        // Skip the stadium show: unbound by default too (or type /nexusskip).
+        net.minecraft.client.KeyMapping skipKey = net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper.registerKeyBinding(
+                new net.minecraft.client.KeyMapping("key.battle_nexus.skip_intro", com.mojang.blaze3d.platform.InputConstants.Type.KEYSYM,
+                        com.mojang.blaze3d.platform.InputConstants.UNKNOWN.getValue(), "key.categories.battle_nexus"));
         net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register(mc -> {
             while (openKey.consumeClick()) {
                 if (mc.player != null && mc.screen == null && !TeamPickScreen.reopen()) mc.setScreen(new NexusScreen(0));
             }
             while (cameraKey.consumeClick()) com.battlenexus.fabric.client.cine.BattleCamera.toggle();
+            while (skipKey.consumeClick()) com.battlenexus.fabric.client.stadium.StadiumClient.skip();
+            com.battlenexus.fabric.client.stadium.StadiumHud.setSkipKey(skipKey.isUnbound() ? "" : skipKey.getTranslatedKeyMessage().getString());
             com.battlenexus.fabric.client.cine.BattleScene.tick();
+            com.battlenexus.fabric.client.stadium.StadiumClient.tick();
         });
         net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents.DISCONNECT.register((h, mc) -> {
             TeamPickScreen.forget();
             NexusScreen.setPracticing("");
             P2PClient.reset();
+            com.battlenexus.fabric.client.stadium.StadiumClient.reset();
+            com.battlenexus.fabric.client.stadium.JumboScreens.reset();
         });
         ClientPlayNetworking.registerGlobalReceiver(NexusPayloads.P2PState.TYPE, (payload, ctx) ->
                 ctx.client().execute(() -> P2PClient.onState(payload.json())));
         ClientPlayNetworking.registerGlobalReceiver(NexusPayloads.P2PSignRequest.TYPE, (payload, ctx) ->
                 ctx.client().execute(() -> P2PClient.onSignRequest(payload.requestId(), payload.data())));
+        ClientPlayNetworking.registerGlobalReceiver(NexusPayloads.StadiumStart.TYPE, (payload, ctx) ->
+                ctx.client().execute(() -> com.battlenexus.fabric.client.stadium.StadiumClient.start(payload.json())));
+        net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents.LAST.register(com.battlenexus.fabric.client.stadium.JumboScreens::capture);
+        net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents.AFTER_ENTITIES.register(com.battlenexus.fabric.client.stadium.JumboScreens::draw);
         ClientPlayNetworking.registerGlobalReceiver(NexusPayloads.BattleIntro.TYPE, (payload, ctx) ->
                 ctx.client().execute(() -> com.battlenexus.fabric.client.cine.VsIntro.start(payload.json())));
         // The VS intro plays over the HUD, and over any screen (Cobblemon's battle screen opens right away).
         net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback.EVENT.register((g, delta) -> {
-            if (net.minecraft.client.Minecraft.getInstance().screen == null)
+            if (net.minecraft.client.Minecraft.getInstance().screen == null) {
+                com.battlenexus.fabric.client.stadium.StadiumHud.render(g, delta.getGameTimeDeltaPartialTick(true));
                 com.battlenexus.fabric.client.cine.VsIntro.render(g, delta.getGameTimeDeltaPartialTick(true));
+            }
         });
         net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.AFTER_INIT.register((mc, screen, w, h) ->
                 net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.afterRender(screen).register((sc, g, mx, my, delta) ->
@@ -131,12 +146,20 @@ public final class BattleNexusClient implements ClientModInitializer {
                 return 1;
             }));
             OnlineClient.registerCommands(dispatcher);
+            dispatcher.register(ClientCommandManager.literal("nexusskip").executes(ctx -> {
+                com.battlenexus.fabric.client.stadium.StadiumClient.skip();
+                return 1;
+            }));
         });
         OnlineClient.init();
         // Tell the host which optional battle mods we have (Mega Showdown), so it can allow or refuse their items.
         net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
             if (ClientPlayNetworking.canSend(NexusPayloads.ClientHello.TYPE)) {
                 ClientPlayNetworking.send(new NexusPayloads.ClientHello(String.join(",", com.battlenexus.fabric.compat.Integrations.localMods())));
+            }
+            // Which stadium show this player wants before their battles (config/battle_nexus_client.json).
+            if (ClientPlayNetworking.canSend(NexusPayloads.StadiumPrefs.TYPE)) {
+                ClientPlayNetworking.send(new NexusPayloads.StadiumPrefs(com.battlenexus.fabric.client.cine.CineSettings.get().stadiumIntro));
             }
             client.execute(P2PClient::joined);
         });

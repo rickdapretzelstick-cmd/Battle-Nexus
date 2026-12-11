@@ -290,6 +290,30 @@ public final class NexusPayloads {
     }
 
     /** The player's teams: {"active":i,"teams":[[keys]...]}. */
+    /** Server → client: the stadium show starts (JSON: mode, cx/cy/cz slot centre, side, seed). */
+    public record StadiumStart(String json) implements CustomPacketPayload {
+        public static final Type<StadiumStart> TYPE = new Type<>(id("stadium_start"));
+        public static final StreamCodec<ByteBuf, StadiumStart> CODEC =
+                StreamCodec.composite(ByteBufCodecs.stringUtf8(4096), StadiumStart::json, StadiumStart::new);
+        @Override public Type<StadiumStart> type() { return TYPE; }
+    }
+
+    /** Client → server: which stadium show this player wants (FULL, ENTRANCE or OFF). */
+    public record StadiumPrefs(String mode) implements CustomPacketPayload {
+        public static final Type<StadiumPrefs> TYPE = new Type<>(id("stadium_prefs"));
+        public static final StreamCodec<ByteBuf, StadiumPrefs> CODEC =
+                StreamCodec.composite(ByteBufCodecs.stringUtf8(32), StadiumPrefs::mode, StadiumPrefs::new);
+        @Override public Type<StadiumPrefs> type() { return TYPE; }
+    }
+
+    /** Client → server: "arrived" (reached the battle spot on the walk-out) or "skip" (skip the show). */
+    public record StadiumSignal(String kind) implements CustomPacketPayload {
+        public static final Type<StadiumSignal> TYPE = new Type<>(id("stadium_signal"));
+        public static final StreamCodec<ByteBuf, StadiumSignal> CODEC =
+                StreamCodec.composite(ByteBufCodecs.stringUtf8(32), StadiumSignal::kind, StadiumSignal::new);
+        @Override public Type<StadiumSignal> type() { return TYPE; }
+    }
+
     /**
      * Server → client: play the VS intro. JSON: me {name, partner}, them {name, partner, entity (stand-in id)},
      * title (format). Partners are {@link com.battlenexus.fabric.lockstep.Partners} JSON or "".
@@ -330,6 +354,9 @@ public final class NexusPayloads {
         PayloadTypeRegistry.playC2S().register(TeamEdit.TYPE, TeamEdit.CODEC);
         PayloadTypeRegistry.playS2C().register(TeamState.TYPE, TeamState.CODEC);
         PayloadTypeRegistry.playS2C().register(BattleIntro.TYPE, BattleIntro.CODEC);
+        PayloadTypeRegistry.playS2C().register(StadiumStart.TYPE, StadiumStart.CODEC);
+        PayloadTypeRegistry.playC2S().register(StadiumPrefs.TYPE, StadiumPrefs.CODEC);
+        PayloadTypeRegistry.playC2S().register(StadiumSignal.TYPE, StadiumSignal.CODEC);
         PayloadTypeRegistry.playC2S().register(RegisterPc.TYPE, RegisterPc.CODEC);
         PayloadTypeRegistry.playC2S().register(P2PHello.TYPE, P2PHello.CODEC);
         PayloadTypeRegistry.playC2S().register(P2PAction.TYPE, P2PAction.CODEC);

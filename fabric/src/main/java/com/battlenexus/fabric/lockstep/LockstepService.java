@@ -93,7 +93,8 @@ public final class LockstepService {
 
     public static String problem(ServerPlayer p, MatchRules.GameType type, boolean ranked) {
         if (Visitors.isVisitor(p)) return "You're visiting another world. Go home first.";
-        if (SESSIONS.containsKey(p.getUUID())) return "You're already in an online battle.";
+        LockstepBattle busy = SESSIONS.get(p.getUUID());
+        if (busy != null && busy.phase() != LockstepBattle.Phase.CLOSED) return "You're already in an online battle.";
         if (PracticeService.sessionOf(p.getUUID()) != null) return "Finish your practice battle first.";
         if (MatchService.matchOf(p.getUUID()) != null) return "You're already in a Nexus match.";
         if (PlayerExtensionsKt.isInBattle(p)) return "You're already in a battle.";
@@ -151,7 +152,7 @@ public final class LockstepService {
 
     public static void onDisconnect(ServerPlayer p) {
         LockstepBattle s = SESSIONS.get(p.getUUID());
-        if (s != null) {
+        if (s != null && s.phase() != LockstepBattle.Phase.CLOSED) {
             s.abort(p.getGameProfile().getName() + " left the game");
             s.close();
         }

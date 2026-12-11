@@ -47,7 +47,7 @@ import java.util.function.Consumer;
  */
 public final class LockstepBattle implements LockstepPeer.Listener {
 
-    public enum Phase { HANDSHAKE, RUNNING, ENDED, ABORTED, CLOSED }
+    public enum Phase { HANDSHAKE, INTRO, RUNNING, ENDED, ABORTED, CLOSED }
 
     /** Ticks to wait for the other player's commitment before revealing a move anyway. */
     static final int REVEAL_WAIT_TICKS = 60;
@@ -139,15 +139,25 @@ public final class LockstepBattle implements LockstepPeer.Listener {
         ServerPlayer p = player();
         if (p == null) { abort("the player left before the battle started"); return; }
         try {
-            slot = ArenaManager.allocate(server);
+            slot = com.battlenexus.fabric.arena.StadiumShow.prepare(p);
         } catch (RuntimeException e) {
             abort("the arena could not be prepared: " + e.getMessage());
             return;
         }
         int localPad = side1 ? 0 : 1;
-        ArenaManager.bringIn(p, slot, localPad);
         npc = spawnOpponent(ArenaManager.level(server), slot, 1 - localPad, peerName);
         if (npc == null) { abort("the opponent could not be placed in the arena"); return; }
+        // The stadium show (construction, crowd, walk-out) plays first; the other game's choices queue meanwhile.
+        phase = Phase.INTRO;
+        final int[] seedCopy = seed;
+        com.battlenexus.fabric.arena.StadiumShow.run(p, slot, localPad, npc, () -> startBattle(seedCopy));
+    }
+
+    /** The battle itself, once the player stands on their spot (straight after onSeed when there's no show). */
+    private void startBattle(int[] seed) {
+        if (phase != Phase.INTRO) return;
+        ServerPlayer p = player();
+        if (p == null) { abort("the player left before the battle started"); return; }
 
         localActor = new PlayerBattleActor(local, battleCopies(localTeam));
         remoteActor = new RemoteBattleActor(npc, battleCopies(peerTeam));
@@ -317,12 +327,18 @@ public final class LockstepBattle implements LockstepPeer.Listener {
     /** Sends the player home and frees the stadium. Safe to call more than once. */
     void close() {
         if (phase == Phase.CLOSED) return;
-        if (phase == Phase.RUNNING || phase == Phase.HANDSHAKE) {
+        com.battlenexus.fabric.arena.StadiumShow.cancel(local);
+        if (phase == Phase.RUNNING || phase == Phase.HANDSHAKE || phase == Phase.INTRO) {
             abort("the battle was closed");
             if (phase == Phase.CLOSED) return;
         }
         phase = Phase.CLOSED;
-        LockstepService.forget(this);
+        if (localWinnerSide != null && peerWinnerSide == null && !disagreed) {
+            // Finished here, the other game's result not in yet: keep listening for it a while (the player goes home now).
+            ServerScheduler.later(20 * 30, srv -> LockstepService.forget(this));
+        } else {
+            LockstepService.forget(this);
+        }
         try {
             onClosed.accept(this);
         } catch (RuntimeException e) {

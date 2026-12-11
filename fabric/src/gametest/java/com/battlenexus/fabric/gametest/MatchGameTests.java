@@ -88,9 +88,14 @@ public final class MatchGameTests implements FabricGameTest {
         ArenaManager.Slot slot = ArenaManager.allocate(server);
         try {
             var c = slot.center();
-            check(arena.getBlockState(c.offset(3, 0, 3)).is(Blocks.SMOOTH_QUARTZ), "pad floor missing");
-            check(arena.getBlockState(c.offset(-9, 0, 0)).is(Blocks.RED_CONCRETE), "side 1 mark missing");
-            check(arena.getBlockState(c.offset(13, 3, 0)).is(Blocks.BARRIER), "pad wall missing");
+            // The stadium (bundled build) stands on the slot: finished, both battle spots on solid field with room above.
+            check(com.battlenexus.fabric.arena.StadiumBuilder.looksBuilt(arena, c), "stadium not built");
+            for (int side = 0; side < 2; side++) {
+                var pad = net.minecraft.core.BlockPos.containing(slot.trainerPos(side));
+                check(!arena.getBlockState(pad.below()).isAir(), "no field under battle spot " + side);
+                check(arena.getBlockState(pad).isAir() && arena.getBlockState(pad.above()).isAir(), "battle spot " + side + " is blocked");
+            }
+            check(!arena.getBlockState(c.offset(13, 3, 0)).is(Blocks.BARRIER), "the old pad's wall is still there");
 
             ArenaManager.bringIn(player, slot, 0);
             check(player.level().dimension().equals(ArenaManager.ARENA), "player was not moved to the arena");
@@ -107,6 +112,110 @@ public final class MatchGameTests implements FabricGameTest {
         } finally {
             ArenaManager.release(server, slot);
         }
+        helper.succeed();
+    }
+
+    // ---- Stadium ----
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 60)
+    public void stadiumTemplateReadsTheBundledBuild(GameTestHelper helper) {
+        var t = com.battlenexus.fabric.arena.StadiumTemplate.get();
+        check(t.width == 169 && t.height == 65 && t.length == 129, "unexpected size " + t.width + "x" + t.height + "x" + t.length);
+        int total = 0;
+        for (var st : com.battlenexus.fabric.arena.StadiumTemplate.Stage.values()) {
+            int n = t.stage(st).length;
+            check(n > 0, "stage " + st + " is empty");
+            total += n;
+        }
+        check(total > 200_000, "only " + total + " blocks");
+        check(t.seats.length > 1000, "only " + t.seats.length + " seats");
+        // Concrete stairs (newer Minecraft) come in as vanilla stairs with their facing kept.
+        check(t.state(10, 7, 64).getBlock() instanceof net.minecraft.world.level.block.StairBlock
+                || java.util.Arrays.stream(t.seats).anyMatch(p -> t.state(p).is(Blocks.RED_NETHER_BRICK_STAIRS)), "red seats missing");
+        check(java.util.Arrays.stream(t.seats).anyMatch(p -> t.state(p).is(Blocks.WARPED_STAIRS)), "teal seats missing");
+        check(t.state(com.battlenexus.fabric.arena.StadiumTemplate.MARKER_X, com.battlenexus.fabric.arena.StadiumTemplate.MARKER_Y,
+                com.battlenexus.fabric.arena.StadiumTemplate.MARKER_Z).is(Blocks.BLACK_CONCRETE), "screen marker is not the screen");
+        // The walk-out: floor under, two blocks of air over, from each tunnel to its battle spot.
+        for (int x = 10; x <= 158; x++) {
+            if (x > 75 && x < 93) continue; // between the two battle spots
+            check(!t.state(x, 4, 64).isAir(), "no floor on the walk-out at x " + x);
+            check(t.state(x, 5, 64).isAir() && t.state(x, 6, 64).isAir(), "the walk-out is blocked at x " + x);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void montageSiteBuildsStageByStageAndIsClearedAfter(GameTestHelper helper) {
+        var server = helper.getLevel().getServer();
+        ServerLevel arena = ArenaManager.level(server);
+        var t = com.battlenexus.fabric.arena.StadiumTemplate.get();
+        ArenaManager.Slot slot = ArenaManager.allocateBare(server);
+        var c = slot.center();
+        com.battlenexus.fabric.arena.StadiumBuilder.emptySite(arena, c);
+        check(!com.battlenexus.fabric.arena.StadiumBuilder.looksBuilt(arena, c), "an empty site looks built");
+        check(arena.getBlockState(c).isAir(), "field surface already there on an empty site");
+        check(!arena.getBlockState(c.below()).isAir(), "no ground under the empty site");
+        for (var st : com.battlenexus.fabric.arena.StadiumTemplate.Stage.values()) {
+            int len = t.stage(st).length;
+            // In two halves, as the montage does it over time.
+            com.battlenexus.fabric.arena.StadiumBuilder.place(arena, c, t, st, 0, len / 2);
+            com.battlenexus.fabric.arena.StadiumBuilder.place(arena, c, t, st, len / 2, len);
+        }
+        check(com.battlenexus.fabric.arena.StadiumBuilder.looksBuilt(arena, c), "stadium not finished after every stage");
+        check(!arena.getBlockState(c).isAir(), "no field after the foundation");
+        ArenaManager.markMontage(slot);
+        ArenaManager.release(server, slot);
+        helper.succeedWhen(() -> {
+            check(arena.getBlockState(c).isAir() && !com.battlenexus.fabric.arena.StadiumBuilder.looksBuilt(arena, c), "not cleared yet");
+            check(!arena.getBlockState(c.below()).isAir(), "the ground was cleared too");
+        });
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 100)
+    public void playersWithoutTheShowStartStraightAway(GameTestHelper helper) {
+        var server = helper.getLevel().getServer();
+        ServerPlayer player = helper.makeMockServerPlayerInLevel();
+        player.setGameMode(GameType.SURVIVAL);
+        check(com.battlenexus.fabric.arena.StadiumShow.modeFor(player) == com.battlenexus.fabric.arena.StadiumTimeline.Mode.OFF,
+                "a player whose game can't play the show gets it anyway");
+        ArenaManager.Slot slot = com.battlenexus.fabric.arena.StadiumShow.prepare(player);
+        try {
+            check(com.battlenexus.fabric.arena.StadiumBuilder.looksBuilt(ArenaManager.level(server), slot.center()), "no finished stadium without the show");
+            boolean[] ran = {false};
+            com.battlenexus.fabric.arena.StadiumShow.run(player, slot, 1, null, () -> ran[0] = true);
+            check(ran[0], "the battle didn't start in the same tick");
+            check(!com.battlenexus.fabric.arena.StadiumShow.isRunning(player.getUUID()), "a show is running");
+            check(player.position().distanceTo(slot.trainerPos(1)) < 0.01, "not on the battle spot: " + player.position());
+            check(player.gameMode.getGameModeForPlayer() == GameType.ADVENTURE, "not in adventure mode");
+        } finally {
+            ReturnPoints.get(server).returnPlayer(player);
+            ArenaManager.release(server, slot);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 20)
+    public void stadiumTimelineRunsInOrder(GameTestHelper helper) {
+        var Seg = com.battlenexus.fabric.arena.StadiumTimeline.Segment.values();
+        var full = com.battlenexus.fabric.arena.StadiumTimeline.Mode.FULL;
+        double last = -1;
+        for (var s : Seg) {
+            double st = com.battlenexus.fabric.arena.StadiumTimeline.start(full, s);
+            check(st > last, s + " starts before the segment ahead of it");
+            last = st;
+            check(com.battlenexus.fabric.arena.StadiumTimeline.at(full, st + 0.01) == s, "at() disagrees at the start of " + s);
+        }
+        // Each stage's blocks go in during its own segment (lights with the roof; the hidden insides any time before the walk-out).
+        String[][] pairs = {{"FOUNDATION", "FOUNDATION"}, {"STRUCTURE", "STRUCTURE"}, {"SEATING", "SEATING"}, {"ROOF", "ROOF"}, {"LIGHTS", "ROOF"}};
+        for (String[] p : pairs) {
+            double[] w = com.battlenexus.fabric.arena.StadiumTimeline.buildWindow(com.battlenexus.fabric.arena.StadiumTemplate.Stage.valueOf(p[0]));
+            var seg = com.battlenexus.fabric.arena.StadiumTimeline.Segment.valueOf(p[1]);
+            check(com.battlenexus.fabric.arena.StadiumTimeline.at(full, w[0]) == seg && com.battlenexus.fabric.arena.StadiumTimeline.at(full, w[1] - 0.01) == seg,
+                    p[0] + " is built outside its segment");
+        }
+        double[] hidden = com.battlenexus.fabric.arena.StadiumTimeline.buildWindow(com.battlenexus.fabric.arena.StadiumTemplate.Stage.HIDDEN);
+        check(hidden[1] <= com.battlenexus.fabric.arena.StadiumTimeline.start(full, com.battlenexus.fabric.arena.StadiumTimeline.Segment.ENTRANCE),
+                "the stands' insides are still going in at the walk-out");
         helper.succeed();
     }
 

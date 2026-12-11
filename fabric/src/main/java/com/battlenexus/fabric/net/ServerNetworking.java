@@ -45,6 +45,7 @@ public final class ServerNetworking {
         ServerLifecycleEvents.SERVER_STOPPING.register(MatchService::shutdown);
         ServerLifecycleEvents.SERVER_STOPPING.register(com.battlenexus.fabric.practice.PracticeService::shutdown);
         com.battlenexus.fabric.practice.PracticeService.init();
+        com.battlenexus.fabric.arena.StadiumShow.init();
         ServerLifecycleEvents.SERVER_STOPPING.register(com.battlenexus.fabric.lockstep.LockstepService::shutdown);
         ServerLifecycleEvents.SERVER_STOPPING.register(com.battlenexus.fabric.p2p.P2PSessions::shutdown);
         ServerTickEvents.END_SERVER_TICK.register(com.battlenexus.fabric.p2p.P2PSessions::tick);

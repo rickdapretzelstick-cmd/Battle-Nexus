@@ -182,9 +182,13 @@ public final class NetMatch implements PeerConnection.Listener, AccountBinding.L
         LockstepBattle battle = LockstepService.sessionOf(player);
         if (battle != null) {
             battle.setOnAgreed(this::onAgreed);
-            // Ended without both games agreeing on a result (called off, timed out): the match is over.
+            // Called off, timed out or never finished here: the match is over. A battle that did finish here
+            // is left alone (the other game's result can still be on its way; the receipt step decides then).
             battle.setOnClosed(b -> {
-                if (stage == Stage.BATTLE) fail(b.abortReason() != null ? b.abortReason() : "the battle ended without a result both games agree on");
+                if (stage != Stage.BATTLE) return;
+                if (b.abortReason() != null) fail(b.abortReason());
+                else if (b.localWinnerSide() == null) fail("the battle ended before it was finished");
+                else if (b.disagreed()) fail("the two games disagree on the result");
             });
         }
         for (String held : heldBattle) LockstepService.receive(server, player, held);

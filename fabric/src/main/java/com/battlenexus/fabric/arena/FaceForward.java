@@ -34,6 +34,16 @@ public final class FaceForward {
         face(e, yaw);
     }
 
+    /** Lets go of {@code e} (it can be moved again; still invulnerable). */
+    public static synchronized void release(LivingEntity e) {
+        HELD.remove(e);
+    }
+
+    /** Faces {@code e} along {@code yaw} once (while something else moves it). */
+    public static void faceOnce(LivingEntity e, float yaw) {
+        face(e, yaw);
+    }
+
     private static synchronized void tick() {
         HELD.entrySet().removeIf(en -> en.getKey().isRemoved());
         HELD.forEach((e, spot) -> {

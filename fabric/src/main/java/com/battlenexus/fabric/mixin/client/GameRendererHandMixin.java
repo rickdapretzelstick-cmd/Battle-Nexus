@@ -14,6 +14,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class GameRendererHandMixin {
     @Inject(method = "renderItemInHand", at = @At("HEAD"), cancellable = true)
     private void battleNexus$noHand(Camera camera, float partialTick, Matrix4f projection, CallbackInfo ci) {
-        if (BattleCamera.active()) ci.cancel();
+        if (BattleCamera.active() || com.battlenexus.fabric.client.stadium.StadiumClient.directing()) ci.cancel();
     }
 }

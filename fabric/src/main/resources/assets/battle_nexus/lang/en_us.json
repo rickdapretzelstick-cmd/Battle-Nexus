@@ -1,5 +1,6 @@
 {
   "key.categories.battle_nexus": "Battle Nexus",
   "key.battle_nexus.open": "Open Battle Nexus",
-  "key.battle_nexus.battle_camera": "Battle camera on/off"
+  "key.battle_nexus.battle_camera": "Battle camera on/off",
+  "key.battle_nexus.skip_intro": "Skip stadium intro"
 }

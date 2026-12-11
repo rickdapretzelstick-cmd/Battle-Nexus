@@ -21,7 +21,9 @@ public abstract class CameraMixin {
 
     @Inject(method = "setup", at = @At("TAIL"))
     private void battleNexus$direct(BlockGetter level, Entity entity, boolean detachedIn, boolean mirror, float partialTick, CallbackInfo ci) {
-        double[] f = BattleCamera.frame();
+        // The stadium show directs first (and blends itself into the battle camera); then the battle camera.
+        double[] f = com.battlenexus.fabric.client.stadium.StadiumClient.frame(partialTick);
+        if (f == null && !com.battlenexus.fabric.client.stadium.StadiumClient.directing()) f = BattleCamera.frame();
         if (f == null) return;
         setRotation((float) f[3], (float) f[4]);
         setPosition(f[0], f[1], f[2]);

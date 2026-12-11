@@ -17,20 +17,26 @@ import java.util.BitSet;
 
 /**
  * The arena is its own dimension ({@code battle_nexus:arena}, a void world defined by this mod's
- * datapack). Each match gets its own stadium pad, 512 blocks from the next, so several matches can
- * run at once without seeing each other. Pads are built on first use and reused.
+ * datapack). Each match gets its own stadium ({@link StadiumTemplate}, the bundled build), 512 blocks
+ * from the next, so several matches can run at once without seeing each other. Stadiums are built on
+ * first use and kept; one that a construction montage built is cleared again after its battle (in the
+ * background, the slot stays taken until then) so the next montage starts from an empty site.
  */
 public final class ArenaManager {
     public static final ResourceKey<Level> ARENA = ResourceKey.create(Registries.DIMENSION,
             ResourceLocation.fromNamespaceAndPath("battle_nexus", "arena"));
 
     public static final int FLOOR_Y = 64;
-    static final int SPACING = 512;
+    public static final int SPACING = 512;
     static final int HALF_LENGTH = 12; // x
     static final int HALF_WIDTH = 8;   // z
     static final int TRAINER_OFFSET = 9;
 
     private static final BitSet IN_USE = new BitSet();
+    /** Slots whose stadium was built by a construction montage: cleared after the battle. */
+    private static final BitSet MONTAGE = new BitSet();
+    /** The stadium's reach around the slot centre (blocks), for keeping its chunks loaded. */
+    static final int STADIUM_HALF_X = 85, STADIUM_HALF_Z = 65;
 
     private ArenaManager() {}
 
@@ -52,28 +58,50 @@ public final class ArenaManager {
         return level;
     }
 
+    /** A slot with its stadium finished (built now if it isn't). */
     public static synchronized Slot allocate(MinecraftServer server) {
+        Slot slot = allocateBare(server);
+        StadiumBuilder.buildAll(level(server), slot.center());
+        return slot;
+    }
+
+    /** A slot with its chunks loaded and nothing built or cleared: for {@link StadiumShow}, which builds per mode. */
+    public static synchronized Slot allocateBare(MinecraftServer server) {
         int index = IN_USE.nextClearBit(0);
         IN_USE.set(index);
         Slot slot = new Slot(index, new BlockPos(index * SPACING, FLOOR_Y, 0));
-        ServerLevel level = level(server);
-        // Keep the pad loaded for the whole match: if a player leaves, the chunks must not unload
+        // Keep the stadium loaded for the whole match: if a player leaves, the chunks must not unload
         // while Cobblemon's battle Pokémon are still standing on them.
-        setForced(level, slot, true);
-        buildPad(level, slot);
+        setForced(level(server), slot, true);
         return slot;
+    }
+
+    /** The slot's stadium came from a construction montage: clear it after the battle. */
+    public static synchronized void markMontage(Slot slot) {
+        MONTAGE.set(slot.index());
     }
 
     public static synchronized void release(MinecraftServer server, Slot slot) {
         ServerLevel level = server.getLevel(ARENA);
+        if (level != null && MONTAGE.get(slot.index())) {
+            MONTAGE.clear(slot.index());
+            // Still taken (and loaded) until it's an empty site again.
+            StadiumBuilder.clearLater(level, slot.center(), () -> {
+                synchronized (ArenaManager.class) {
+                    setForced(level, slot, false);
+                    IN_USE.clear(slot.index());
+                }
+            });
+            return;
+        }
         if (level != null) setForced(level, slot, false);
         IN_USE.clear(slot.index());
     }
 
     private static void setForced(ServerLevel level, Slot slot, boolean forced) {
         BlockPos c = slot.center();
-        int minX = (c.getX() - HALF_LENGTH - 1) >> 4, maxX = (c.getX() + HALF_LENGTH + 1) >> 4;
-        int minZ = (c.getZ() - HALF_WIDTH - 1) >> 4, maxZ = (c.getZ() + HALF_WIDTH + 1) >> 4;
+        int minX = (c.getX() - STADIUM_HALF_X) >> 4, maxX = (c.getX() + STADIUM_HALF_X) >> 4;
+        int minZ = (c.getZ() - STADIUM_HALF_Z) >> 4, maxZ = (c.getZ() + STADIUM_HALF_Z) >> 4;
         for (int x = minX; x <= maxX; x++) {
             for (int z = minZ; z <= maxZ; z++) level.setChunkForced(x, z, forced);
         }
@@ -83,7 +111,8 @@ public final class ArenaManager {
         return IN_USE.cardinality();
     }
 
-    /** Idempotent: places the floor, markings and invisible walls. */
+    /** The old pad (before the stadium), kept for reference; no longer built. */
+    @Deprecated
     static void buildPad(ServerLevel level, Slot slot) {
         BlockPos c = slot.center();
         BlockState floor = Blocks.SMOOTH_QUARTZ.defaultBlockState();
@@ -114,10 +143,15 @@ public final class ArenaManager {
 
     /** Saves where the player is, then moves them onto the pad in adventure mode. */
     public static void bringIn(ServerPlayer player, Slot slot, int side) {
-        ReturnPoints.get(player.server).remember(player);
         Vec3 pos = slot.trainerPos(side);
-        player.teleportTo(level(player.server), pos.x, pos.y, pos.z, slot.trainerYaw(side), 0f);
-        player.setGameMode(GameType.ADVENTURE);
+        bringInAt(player, pos, slot.trainerYaw(side), GameType.ADVENTURE);
+    }
+
+    /** Saves where the player is (the first time only), then moves them to {@code pos} in {@code mode}. */
+    public static void bringInAt(ServerPlayer player, Vec3 pos, float yaw, GameType mode) {
+        ReturnPoints.get(player.server).remember(player);
+        player.teleportTo(level(player.server), pos.x, pos.y, pos.z, yaw, 0f);
+        player.setGameMode(mode);
     }
 
     /** The waiting room for visitors: a walled pad in the arena dimension, away from every stadium. */

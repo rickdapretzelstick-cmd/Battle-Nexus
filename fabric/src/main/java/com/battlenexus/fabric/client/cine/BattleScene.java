@@ -64,6 +64,20 @@ public final class BattleScene {
         return new Field(c, new Vec3(-side, 0, 0), my, their);
     }
 
+    private static volatile long lastEventAt;
+    private static volatile Kind lastEventKind;
+
+    private static void emit(Event e) {
+        lastEventKind = e.kind();
+        lastEventAt = System.nanoTime();
+        EVENTS.add(e);
+    }
+
+    /** When the latest event happened (System.nanoTime), for watchers that don't consume the queue (the crowd). */
+    public static long lastEventAt() { return lastEventAt; }
+
+    public static Kind lastEventKind() { return lastEventKind; }
+
     public static Event poll() {
         return EVENTS.poll();
     }
@@ -129,7 +143,7 @@ public final class BattleScene {
             });
         }
         boolean choosing = b.getMustChoose();
-        if (choosing && !wasChoosing) EVENTS.add(new Event(Kind.CHOOSE, true, 0, now));
+        if (choosing && !wasChoosing) emit(new Event(Kind.CHOOSE, true, 0, now));
         wasChoosing = choosing;
 
         UUID me = Minecraft.getInstance().player.getUUID();
@@ -145,9 +159,9 @@ public final class BattleScene {
                 UUID was = WHO.put(key, bp.getUuid());
                 Float before = HP.put(key, frac);
                 if (was != null && !was.equals(bp.getUuid())) {
-                    EVENTS.add(new Event(Kind.SEND_OUT, mine, 0, now));
+                    emit(new Event(Kind.SEND_OUT, mine, 0, now));
                 } else if (before != null && frac < before - 0.001f) {
-                    EVENTS.add(new Event(frac <= 0.0001f ? Kind.FAINT : Kind.HIT, mine, before - frac, now));
+                    emit(new Event(frac <= 0.0001f ? Kind.FAINT : Kind.HIT, mine, before - frac, now));
                 }
             }
         }
@@ -180,7 +194,7 @@ public final class BattleScene {
         }
         // Only "X used Y!" lines, matched by the words around the names in the player's own language.
         if (side != null && usedWord().length() > 0 && line.indexOf(usedWord(), best) > best) {
-            EVENTS.add(new Event(Kind.ATTACK, side, 0, System.currentTimeMillis()));
+            emit(new Event(Kind.ATTACK, side, 0, System.currentTimeMillis()));
         }
     }
 
