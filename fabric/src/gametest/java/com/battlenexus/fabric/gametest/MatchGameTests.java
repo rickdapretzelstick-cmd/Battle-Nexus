@@ -196,26 +196,67 @@ public final class MatchGameTests implements FabricGameTest {
 
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 20)
     public void stadiumTimelineRunsInOrder(GameTestHelper helper) {
-        var Seg = com.battlenexus.fabric.arena.StadiumTimeline.Segment.values();
-        var full = com.battlenexus.fabric.arena.StadiumTimeline.Mode.FULL;
-        double last = -1;
-        for (var s : Seg) {
-            double st = com.battlenexus.fabric.arena.StadiumTimeline.start(full, s);
-            check(st > last, s + " starts before the segment ahead of it");
-            last = st;
-            check(com.battlenexus.fabric.arena.StadiumTimeline.at(full, st + 0.01) == s, "at() disagrees at the start of " + s);
+        for (var mode : new com.battlenexus.fabric.arena.StadiumTimeline.Mode[]{com.battlenexus.fabric.arena.StadiumTimeline.Mode.FULL,
+                com.battlenexus.fabric.arena.StadiumTimeline.Mode.BUILD}) {
+            double last = -1;
+            for (var s : com.battlenexus.fabric.arena.StadiumTimeline.Segment.values()) {
+                double st = com.battlenexus.fabric.arena.StadiumTimeline.start(mode, s);
+                if (st < 0) continue;
+                check(st > last, mode + ": " + s + " starts before the segment ahead of it");
+                last = st;
+                check(com.battlenexus.fabric.arena.StadiumTimeline.at(mode, st + 0.01) == s, mode + ": at() disagrees at the start of " + s);
+            }
+            // Each stage's blocks go in during its own segment (lights with the roof; the hidden insides before the walk-out).
+            String[][] pairs = {{"FOUNDATION", "FOUNDATION"}, {"STRUCTURE", "STRUCTURE"}, {"SEATING", "SEATING"}, {"ROOF", "ROOF"}, {"LIGHTS", "ROOF"}};
+            for (String[] p : pairs) {
+                double[] w = com.battlenexus.fabric.arena.StadiumTimeline.buildWindow(mode, com.battlenexus.fabric.arena.StadiumTemplate.Stage.valueOf(p[0]));
+                var seg = com.battlenexus.fabric.arena.StadiumTimeline.Segment.valueOf(p[1]);
+                check(com.battlenexus.fabric.arena.StadiumTimeline.at(mode, w[0]) == seg && com.battlenexus.fabric.arena.StadiumTimeline.at(mode, w[1] - 0.01) == seg,
+                        mode + ": " + p[0] + " is built outside its segment");
+            }
+            double[] hidden = com.battlenexus.fabric.arena.StadiumTimeline.buildWindow(mode, com.battlenexus.fabric.arena.StadiumTemplate.Stage.HIDDEN);
+            check(hidden[1] <= com.battlenexus.fabric.arena.StadiumTimeline.start(mode, com.battlenexus.fabric.arena.StadiumTimeline.Segment.ENTRANCE),
+                    mode + ": the stands' insides are still going in at the walk-out");
         }
-        // Each stage's blocks go in during its own segment (lights with the roof; the hidden insides any time before the walk-out).
-        String[][] pairs = {{"FOUNDATION", "FOUNDATION"}, {"STRUCTURE", "STRUCTURE"}, {"SEATING", "SEATING"}, {"ROOF", "ROOF"}, {"LIGHTS", "ROOF"}};
-        for (String[] p : pairs) {
-            double[] w = com.battlenexus.fabric.arena.StadiumTimeline.buildWindow(com.battlenexus.fabric.arena.StadiumTemplate.Stage.valueOf(p[0]));
-            var seg = com.battlenexus.fabric.arena.StadiumTimeline.Segment.valueOf(p[1]);
-            check(com.battlenexus.fabric.arena.StadiumTimeline.at(full, w[0]) == seg && com.battlenexus.fabric.arena.StadiumTimeline.at(full, w[1] - 0.01) == seg,
-                    p[0] + " is built outside its segment");
+        // The default build is the 10-second one.
+        var build = com.battlenexus.fabric.arena.StadiumTimeline.Mode.BUILD;
+        check(com.battlenexus.fabric.arena.StadiumTimeline.start(build, com.battlenexus.fabric.arena.StadiumTimeline.Segment.CROWD_PACKED) <= 10.0,
+                "the build takes longer than 10 s");
+        check(com.battlenexus.fabric.arena.StadiumTimeline.start(build, com.battlenexus.fabric.arena.StadiumTimeline.Segment.ARRIVAL) < 0, "the default show has the arrival");
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 40)
+    public void eachBuilderHasASectionThatGoesUpInStep(GameTestHelper helper) {
+        var t = com.battlenexus.fabric.arena.StadiumTemplate.get();
+        int n = com.battlenexus.fabric.arena.StadiumTemplate.SECTIONS;
+        for (var st : new com.battlenexus.fabric.arena.StadiumTemplate.Stage[]{com.battlenexus.fabric.arena.StadiumTemplate.Stage.FOUNDATION,
+                com.battlenexus.fabric.arena.StadiumTemplate.Stage.STRUCTURE, com.battlenexus.fabric.arena.StadiumTemplate.Stage.SEATING,
+                com.battlenexus.fabric.arena.StadiumTemplate.Stage.ROOF}) {
+            int[] all = t.stage(st);
+            java.util.Map<Integer, Integer> sectionOf = new java.util.HashMap<>();
+            int total = 0;
+            for (int k = 0; k < n; k++) {
+                int[] sec = t.section(st, k);
+                check(sec.length > 0, st + ": builder " + k + " has nothing to build");
+                total += sec.length;
+                for (int p : sec) sectionOf.put(p, k);
+                // A section is built as one sweep: consecutive blocks stay close (no jumping across the bowl).
+                for (int i = 1; i < sec.length; i++) {
+                    int dx = com.battlenexus.fabric.arena.StadiumTemplate.x(sec[i]) - com.battlenexus.fabric.arena.StadiumTemplate.x(sec[i - 1]);
+                    int dz = com.battlenexus.fabric.arena.StadiumTemplate.z(sec[i]) - com.battlenexus.fabric.arena.StadiumTemplate.z(sec[i - 1]);
+                    check(Math.abs(dx) + Math.abs(dz) < 160, st + ": builder " + k + "'s section jumps at block " + i);
+                }
+            }
+            check(total == all.length && sectionOf.size() == all.length, st + ": sections don't cover the stage exactly");
+            // Halfway through the stage, every builder's section is about half done.
+            int[] done = new int[n];
+            for (int i = 0; i < all.length / 2; i++) done[sectionOf.get(all[i])]++;
+            for (int k = 0; k < n; k++) {
+                double f = (double) done[k] / t.section(st, k).length;
+                check(Math.abs(f - 0.5) < 0.02, st + ": builder " + k + "'s section is " + Math.round(f * 100) + "% done halfway through");
+            }
         }
-        double[] hidden = com.battlenexus.fabric.arena.StadiumTimeline.buildWindow(com.battlenexus.fabric.arena.StadiumTemplate.Stage.HIDDEN);
-        check(hidden[1] <= com.battlenexus.fabric.arena.StadiumTimeline.start(full, com.battlenexus.fabric.arena.StadiumTimeline.Segment.ENTRANCE),
-                "the stands' insides are still going in at the walk-out");
         helper.succeed();
     }
 

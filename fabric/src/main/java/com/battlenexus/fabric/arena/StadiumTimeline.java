@@ -10,8 +10,10 @@ public final class StadiumTimeline {
 
     /** What the show plays. Chosen by the player (client config), told to the server when they join. */
     public enum Mode {
-        /** Construction montage, crowd, walk-out. */
+        /** The extended show: the crew arrives, the long construction montage, the crowd, the walk-out. */
         FULL,
+        /** The default: a 10-second construction time-lapse, the stands fill, the walk-out. */
+        BUILD,
         /** The finished stadium fills, then the walk-out. */
         ENTRANCE,
         /** Straight onto the pad, as before. */
@@ -27,12 +29,14 @@ public final class StadiumTimeline {
     public enum Segment { ARRIVAL, FOUNDATION, STRUCTURE, SEATING, ROOF, FINALE, CROWD_FEW, CROWD_MORE, CROWD_PACKED, ENTRANCE }
 
     private static final double[] FULL_STARTS = {0, 7, 11.5, 16, 20.5, 25, 31, 34, 37.5, 41};
+    private static final double[] BUILD_STARTS = {-1, 0, 2, 4.5, 7, 9, -1, -1, 10, 12.5};
     private static final double[] ENTRANCE_STARTS = {-1, -1, -1, -1, -1, -1, -1, -1, 0, 3.5};
 
     /** When {@code s} starts in {@code mode}, or -1 when it isn't played. */
     public static double start(Mode mode, Segment s) {
         return switch (mode) {
             case FULL -> FULL_STARTS[s.ordinal()];
+            case BUILD -> BUILD_STARTS[s.ordinal()];
             case ENTRANCE -> ENTRANCE_STARTS[s.ordinal()];
             case OFF -> -1;
         };
@@ -45,11 +49,27 @@ public final class StadiumTimeline {
             double st = start(mode, s);
             if (st >= 0 && t >= st) cur = s;
         }
-        return cur == null ? (mode == Mode.FULL ? Segment.ARRIVAL : Segment.CROWD_PACKED) : cur;
+        return cur == null ? (mode == Mode.FULL ? Segment.ARRIVAL : mode == Mode.BUILD ? Segment.FOUNDATION : Segment.CROWD_PACKED) : cur;
     }
 
-    /** When the stage's blocks go in (FULL only): {from, to} seconds. */
-    public static double[] buildWindow(StadiumTemplate.Stage stage) {
+    /** Whether {@code mode} builds the stadium on screen (else it's finished before the show starts). */
+    public static boolean builds(Mode mode) {
+        return mode == Mode.FULL || mode == Mode.BUILD;
+    }
+
+    /** When the stage's blocks go in, for a mode that builds: {from, to} seconds. */
+    public static double[] buildWindow(Mode mode, StadiumTemplate.Stage stage) {
+        if (mode == Mode.BUILD) {
+            return switch (stage) {
+                case FOUNDATION -> new double[]{0.15, 1.95};
+                case STRUCTURE -> new double[]{2.0, 4.45};
+                case SEATING -> new double[]{4.5, 6.95};
+                case ROOF -> new double[]{7.0, 8.4};
+                case LIGHTS -> new double[]{8.4, 8.95};
+                case HIDDEN -> new double[]{9.0, 12.0};
+                case SITE -> new double[]{0, 0};
+            };
+        }
         return switch (stage) {
             case FOUNDATION -> new double[]{7.6, 11.0};
             case STRUCTURE -> new double[]{12.0, 15.6};

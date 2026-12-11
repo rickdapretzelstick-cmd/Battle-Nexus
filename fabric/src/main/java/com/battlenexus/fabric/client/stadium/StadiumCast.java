@@ -102,7 +102,7 @@ final class StadiumCast {
         battleSeen = false;
         showEndedAt = -1;
         lastEventSeen = BattleScene.lastEventAt();
-        if (mode == Mode.FULL) spawnCrew();
+        if (StadiumTimeline.builds(mode)) spawnCrew();
     }
 
     static void clear() {
@@ -172,6 +172,11 @@ final class StadiumCast {
         int i = 0;
         for (Object[] row : crew) {
             Vec3 at = c.add(-62 - i * 1.6, 0, -3 + i);
+            if (mode == Mode.BUILD) {
+                // No arrival: straight to work, each in their own section (the foreman by the red tunnel).
+                Vec3 aim = i == 0 ? null : builderAim(i - 1, 0);
+                at = aim != null ? aim : new Vec3(c.x - 52, center.getY() + 1, c.z - 7);
+            }
             Villager v = villager((VillagerProfession) row[1], TYPES[rnd.nextInt(TYPES.length)], at, -90f);
             v.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack((net.minecraft.world.item.Item) row[2]));
             if (row[3] != null) {
@@ -179,7 +184,7 @@ final class StadiumCast {
                 v.setCustomNameVisible(true);
             }
             Actor a = new Actor(v, (Role) row[0], Mood.EXCITED, rnd.nextDouble() * 10);
-            a.pos = at;
+            a.pos = mode == Mode.BUILD ? null : at;
             a.yaw = -90f;
             CREW.add(a);
             i++;
@@ -254,24 +259,23 @@ final class StadiumCast {
     // ---------------------------------------------------------------- crew
 
     private static void tickCrew(Segment seg, double u, double t) {
+        int cuts = StadiumShots.cuts();
+        boolean cut = cuts != lastCuts;
+        lastCuts = cuts;
         int k = 0;
         for (Actor a : CREW) {
             a.hop = 0;
-            if (a.v.getPose() == Pose.SLEEPING && !(sleeping(a, seg, u))) a.v.setPose(Pose.STANDING);
             switch (seg) {
-                case ARRIVAL -> arrival(a, k, u, t);
-                case FOUNDATION, STRUCTURE, SEATING, ROOF -> build(a, k, seg, u, t);
+                case ARRIVAL -> {
+                    if (a.v.getPose() == Pose.SLEEPING && !(a.role == Role.CLUMSY && u > 5.6 && u < 6.8)) a.v.setPose(Pose.STANDING);
+                    arrival(a, k, u, t);
+                }
+                case FOUNDATION, STRUCTURE, SEATING, ROOF -> build(a, k, seg, u, t, cut);
                 case FINALE -> finale(a, k, u, t);
                 default -> { }
             }
             k++;
         }
-    }
-
-    private static boolean sleeping(Actor a, Segment seg, double u) {
-        if (a.role == Role.CLUMSY) return (seg == Segment.ARRIVAL && u > 5.6 && u < 6.8) || (seg == Segment.SEATING && u > 1.4 && u < 2.6);
-        if (a.role == Role.EAGER2) return seg == Segment.FINALE && u > 1.2;
-        return false;
     }
 
     private static void arrival(Actor a, int k, double u, double t) {
@@ -322,7 +326,7 @@ final class StadiumCast {
                         sound(pos, SoundEvents.VILLAGER_HURT, 0.8f, 1.2f);
                         a.v.hurtTime = a.v.hurtDuration = 10;
                     }
-                    if (sleeping(a, Segment.ARRIVAL, u)) a.v.setPose(Pose.SLEEPING);
+                    if (u > 5.6 && u < 6.8) a.v.setPose(Pose.SLEEPING);
                     if (u > 6.8 && a.v.getMainHandItem().isEmpty()) a.v.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.GLASS));
                 }
             }
@@ -330,17 +334,22 @@ final class StadiumCast {
         move(a, pos, yaw, head, pitch, 3);
     }
 
-    private static Stage stageOf(Segment seg) {
-        return switch (seg) {
-            case FOUNDATION -> Stage.FOUNDATION;
-            case STRUCTURE -> Stage.STRUCTURE;
-            case SEATING -> Stage.SEATING;
-            default -> Stage.ROOF;
-        };
+    /** The stage being built at {@code t} (between windows: the one just finished). */
+    static Stage buildStage(double t) {
+        Stage cur = Stage.FOUNDATION;
+        for (Stage st : new Stage[]{Stage.FOUNDATION, Stage.STRUCTURE, Stage.SEATING, Stage.ROOF, Stage.LIGHTS}) {
+            if (t >= StadiumTimeline.buildWindow(mode, st)[0]) cur = st;
+        }
+        return cur;
     }
 
-    private static ItemStack toolFor(Segment seg, int k) {
-        return new ItemStack(switch (seg) {
+    private static double buildFraction(Stage st, double t) {
+        double[] w = StadiumTimeline.buildWindow(mode, st);
+        return Math.max(0, Math.min(1, (t - w[0]) / (w[1] - w[0])));
+    }
+
+    private static ItemStack toolFor(Stage st, int k) {
+        return new ItemStack(switch (st) {
             case FOUNDATION -> k % 2 == 0 ? Items.GRASS_BLOCK : Items.MOSS_BLOCK;
             case STRUCTURE -> k % 2 == 0 ? Items.STONE_BRICKS : Items.POLISHED_DEEPSLATE;
             case SEATING -> k % 2 == 0 ? Items.RED_NETHER_BRICK_STAIRS : Items.WARPED_STAIRS;
@@ -348,115 +357,137 @@ final class StadiumCast {
         });
     }
 
-    /** Workers stand at the build front (the blocks the server is placing right now, same order) and build it. */
-    private static void build(Actor a, int k, Segment seg, double u, double t) {
-        StadiumTemplate tpl = StadiumTemplate.get();
-        Stage st = stageOf(seg);
-        double[] w = StadiumTimeline.buildWindow(st);
-        double f = Math.max(0, Math.min(1, (t - w[0]) / (w[1] - w[0])));
-        int[] list = tpl.stage(st);
-        if (a.role == Role.FOREMAN) {
-            // Supervises from the middle of the field, checking the blueprints against the work.
-            Vec3 pos = stand(0, -4, t);
-            Vec3 front = frontPos(list, f, 0);
-            float yaw = front == null ? 0 : yawTo(pos, front);
-            move(a, pos, yaw, yaw, u % 3 < 1.2 ? 36 : (front == null ? 0 : pitchTo(pos.add(0, 1.6, 0), front)), 4);
-            return;
-        }
-        if (a.role == Role.CONFUSED) {
-            // Wanders in a circle, sure the plans are the other way up.
-            double ang = u * 0.9 + a.phase;
-            Vec3 pos = stand(Math.cos(ang) * 5, 6 + Math.sin(ang) * 5, t);
-            float yaw = (float) Math.toDegrees(-ang) + 180;
-            if (((int) u) % 2 == 0 && a.v.getUnhappyCounter() == 0) a.v.setUnhappyCounter(15);
-            move(a, pos, yaw, yaw + 50, 0, 4);
-            return;
-        }
-        ItemStack tool = toolFor(seg, k);
-        if (!ItemStack.isSameItem(a.v.getMainHandItem(), tool) && !(a.role == Role.CLUMSY && sleeping(a, seg, u))) a.v.setItemSlot(EquipmentSlot.MAINHAND, tool);
-        Vec3 front = frontPos(list, f, k * 0.012);
-        if (front == null || f >= 1) {
-            Vec3 pos = stand(-6 + k * 2.5, 9, t);
-            move(a, pos, 180f, 180f, -20, 6);
-            a.hop = hop(u, a.phase, 0.3, 1.6);
-            return;
-        }
-        Vec3 next = frontPos(list, Math.min(1, f + 0.01), k * 0.012);
-        Vec3 pos = front.add(0, 1, 0).add(Math.sin(a.phase) * 0.8, 0, Math.cos(a.phase) * 0.8);
-        float yaw = next == null ? a.yaw : yawTo(pos, next);
-        if (a.role == Role.CLUMSY && sleeping(a, seg, u)) {
-            a.v.setPose(Pose.SLEEPING);
-            if (u < 1.5 && a.v.hurtTime == 0) {
-                a.v.hurtTime = a.v.hurtDuration = 10;
-                sound(pos, SoundEvents.VILLAGER_HURT, 0.8f, 1.3f);
-            }
-            move(a, a.pos == null ? pos : a.pos, a.yaw, a.yaw, 0, 6);
-            return;
-        }
-        a.hop = hop(u, a.phase, 0.35, 0.65);
-        move(a, pos, yaw, yaw, 25, 6);
-        // Each hop puts something in: a puff of the block and its sound where the front is.
-        if (a.hop > 0.3 && ((int) (u * 20 + k)) % 4 == 0 && next != null) {
-            BlockState s = Minecraft.getInstance().level.getBlockState(BlockPos.containing(next.x, next.y, next.z));
-            if (!s.isAir()) blockBits(next.add(0, 0.5, 0), s, 4);
-            if (StadiumClient.now() - lastSound > 0.12) {
-                lastSound = StadiumClient.now();
-                SoundEvent snd = s.isAir() ? SoundEvents.STONE_PLACE : s.getSoundType().getPlaceSound();
-                sound(next, snd, 0.7f, 0.8f + rnd.nextFloat() * 0.4f);
-            }
-        }
-    }
-
-    private static Vec3 frontPos(int[] list, double f, double back) {
-        if (list.length == 0) return null;
-        int i = (int) Math.max(0, Math.min(list.length - 1, (f - back) * list.length));
-        int p = list[i];
+    private static Vec3 blockAt(int p) {
         BlockPos w = StadiumTemplate.world(center, StadiumTemplate.x(p), StadiumTemplate.y(p), StadiumTemplate.z(p));
         return new Vec3(w.getX() + 0.5, w.getY(), w.getZ() + 0.5);
     }
 
+    /**
+     * Where builder {@code b} works at {@code t}: in the middle of the blocks that just went in in their
+     * section (the last 3% of it), standing on top of whatever is built there. The same order the server
+     * places blocks in, so this is where blocks are appearing. Null outside the build.
+     */
+    static Vec3 builderAim(int b, double t) {
+        if (center == null || b < 0 || b >= StadiumTemplate.SECTIONS) return null;
+        Stage st = buildStage(t);
+        int[] list = StadiumTemplate.get().section(st, b);
+        if (list.length == 0) return null;
+        double f = buildFraction(st, t);
+        double x = 0, z = 0;
+        int n = 6;
+        for (int i = 0; i < n; i++) {
+            double g = Math.max(0, f - 0.03 * i / (n - 1));
+            Vec3 at = blockAt(list[(int) Math.min(list.length - 1, g * list.length)]);
+            x += at.x;
+            z += at.z;
+        }
+        return onTop(x / n, z / n);
+    }
+
+    /** Standing on the highest block that's there (in this game) in that column, below the screens. */
+    private static Vec3 onTop(double x, double z) {
+        ClientLevel lv = Minecraft.getInstance().level;
+        BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+        int top = center.getY() + (StadiumTemplate.SCREEN_Y0 - StadiumTemplate.CY) - 2;
+        for (int y = top; y >= center.getY() - 6; y--) {
+            m.set(Math.floor(x), y, Math.floor(z));
+            if (!lv.getBlockState(m).isAir()) return new Vec3(x, y + 1 + (lv.getBlockState(m).getBlock() instanceof StairBlock ? -0.5 : 0), z);
+        }
+        return new Vec3(x, center.getY(), z);
+    }
+
+    /** The builder actor for section {@code b} (crew order: foreman first, then one builder per section). */
+    static Vec3 builder(int b) {
+        int i = b + 1;
+        return i < CREW.size() ? CREW.get(i).v.position() : null;
+    }
+
+    private static int lastCuts = -1;
+
+    /**
+     * Each builder walks with the place their section is going up (fast: the build is a time-lapse), puts
+     * blocks in where they stand (a puff of the block, its sound), and jumps with the picture at each cut.
+     */
+    private static void build(Actor a, int k, Segment seg, double u, double t, boolean cut) {
+        Stage st = buildStage(t);
+        if (a.role == Role.FOREMAN) {
+            // Watches from the edge of the field by the red tunnel, checking the blueprints against the work.
+            Vec3 pos = new Vec3(c.x - 52, center.getY() + 1, c.z - 7);
+            int watch = ((int) (t / 1.5)) % StadiumTemplate.SECTIONS;
+            Vec3 aim = builderAim(watch, t);
+            float yaw = aim == null ? -90f : yawTo(pos, aim);
+            float pitch = (t % 2.5) < 0.9 ? 38 : aim == null ? 0 : pitchTo(pos.add(0, 1.6, 0), aim);
+            move(a, pos, yaw, yaw, pitch, 4);
+            return;
+        }
+        int b = k - 1;
+        Vec3 aim = builderAim(b, t);
+        if (aim == null) return;
+        ItemStack tool = toolFor(st, b);
+        boolean tripped = a.role == Role.CLUMSY && st == Stage.SEATING && buildFraction(st, t) > 0.35 && buildFraction(st, t) < 0.6;
+        if (!tripped && !ItemStack.isSameItem(a.v.getMainHandItem(), tool)) a.v.setItemSlot(EquipmentSlot.MAINHAND, tool);
+        Vec3 pos;
+        if (cut || a.pos == null || a.pos.distanceTo(aim) > 24) {
+            pos = aim; // a jump in time: they're simply further along
+        } else {
+            // Catch up quickly but smoothly (time-lapse walking along the build).
+            pos = a.pos.lerp(aim, 0.45);
+        }
+        Vec3 ahead = builderAim(b, t + 0.15);
+        float yaw = ahead != null && ahead.distanceToSqr(pos) > 0.04 ? yawTo(pos, ahead) : a.yaw;
+        if (tripped) {
+            // The clumsy one trips over his own stairs, drops them, and lies there a moment.
+            if (a.v.getPose() != Pose.SLEEPING) {
+                a.v.setPose(Pose.SLEEPING);
+                a.v.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+                a.v.hurtTime = a.v.hurtDuration = 10;
+                sound(pos, SoundEvents.VILLAGER_HURT, 0.8f, 1.3f);
+            }
+            move(a, a.pos == null ? pos : a.pos, a.yaw, a.yaw, 0, 3);
+            return;
+        }
+        if (a.v.getPose() == Pose.SLEEPING) a.v.setPose(Pose.STANDING);
+        if (a.role == Role.CONFUSED && ((int) (t * 1.3)) % 4 == 0 && a.v.getUnhappyCounter() == 0) a.v.setUnhappyCounter(12);
+        a.hop = hop(u, a.phase, 0.3, 0.45);
+        move(a, pos, yaw, yaw, 28, cut ? 1 : 2);
+        // Building: a puff and the sound of the block they're putting in at their feet.
+        if (a.hop > 0.25 && ((int) (u * 20 + k)) % 3 == 0) {
+            BlockPos under = BlockPos.containing(pos.x, pos.y - 0.6, pos.z);
+            BlockState bs = Minecraft.getInstance().level.getBlockState(under);
+            if (!bs.isAir()) blockBits(new Vec3(pos.x, pos.y + 0.1, pos.z), bs, 3);
+            if (StadiumClient.now() - lastSound > 0.1) {
+                lastSound = StadiumClient.now();
+                SoundEvent snd = bs.isAir() ? SoundEvents.STONE_PLACE : bs.getSoundType().getPlaceSound();
+                sound(pos, snd, 0.7f, 0.8f + rnd.nextFloat() * 0.4f);
+            }
+        }
+    }
+
+    /** Done: everyone stops where they are; one celebrates, one drops flat exhausted, the foreman checks the plans. */
     private static void finale(Actor a, int k, double u, double t) {
-        Vec3 spot = stand(0, 6.5, t);
-        double ang = Math.PI * (1.15 + k * 0.12);
-        Vec3 pos = a.role == Role.FOREMAN ? spot : spot.add(Math.cos(ang) * 2.6, 0, Math.sin(ang) * 2.6 + 1.5);
-        Vec3 stands = c.add(0, 12, -50);
-        float yaw = yawTo(pos, a.role == Role.FOREMAN ? c.add(0, 1, 15) : stands);
-        float head = yaw, pitch = -18;
+        Vec3 pos = a.pos == null ? a.v.position() : a.pos;
+        float yaw = yawTo(pos, c.add(0, 1, 0));
+        float head = yaw, pitch = -15;
         switch (a.role) {
             case FOREMAN -> {
-                // One last look at the blueprints... then up at the stadium, and a satisfied nod.
-                if (u < 1.6) pitch = 40;
-                else {
-                    yaw = yawTo(pos, stands);
-                    head = yaw;
-                    pitch = -20 + (u > 2.2 && u < 3.0 ? (float) Math.sin((u - 2.2) * 16) * 14 : 0);
-                }
+                pitch = u < 1.2 ? 40 : -20 + (u > 1.4 && u < 2.2 ? (float) Math.sin((u - 1.4) * 16) * 14 : 0);
             }
             case EAGER -> {
-                // Celebrates.
                 a.hop = hop(u, a.phase, 0.6, 0.55);
                 if (a.hop > 0.5 && rnd.nextInt(3) == 0) burst(pos.add(0, 2.2, 0), 2);
-                if (u > 0.5 && ((int) (u * 4)) % 5 == 0 && StadiumClient.now() - lastSound > 0.7) {
+                if (u > 0.2 && StadiumClient.now() - lastSound > 0.8) {
                     lastSound = StadiumClient.now();
                     sound(pos, SoundEvents.VILLAGER_CELEBRATE, 1f, 1.1f);
                 }
             }
             case EAGER2 -> {
-                // Exhausted: flat on the grass.
-                if (u > 1.2) {
+                if (u > 0.4) {
                     a.v.setPose(Pose.SLEEPING);
                     if (rnd.nextInt(14) == 0) level.addParticle(ParticleTypes.SPLASH, pos.x, pos.y + 0.5, pos.z, 0, 0.1, 0);
                 } else pitch = 30;
             }
-            case CONFUSED -> head = yaw + 160 + (float) Math.sin(u * 3) * 30; // admiring the wrong thing
-            case CLUMSY -> {
-                if (u > 3.0 && u < 3.1) {
-                    blockBits(pos.add(0, 1.2, 0), Blocks.GLASS.defaultBlockState(), 12);
-                    sound(pos, SoundEvents.GLASS_BREAK, 0.8f, 1.3f);
-                    a.v.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
-                }
-            }
-            default -> a.hop = hop(u, a.phase, 0.25, 1.5);
+            case CONFUSED -> head = yaw + 160 + (float) Math.sin(u * 3) * 30;
+            default -> a.hop = hop(u, a.phase, 0.25, 1.2);
         }
         move(a, pos, yaw, head, pitch, 4);
     }
@@ -472,7 +503,11 @@ final class StadiumCast {
         if (crowdForever || !StadiumClient.running()) return 1;
         double few = StadiumTimeline.start(mode, Segment.CROWD_FEW), more = StadiumTimeline.start(mode, Segment.CROWD_MORE),
                 packed = StadiumTimeline.start(mode, Segment.CROWD_PACKED);
-        if (mode == Mode.ENTRANCE) return 0.7 + 0.3 * Math.min(1, t / 2.5);
+        if (mode == Mode.ENTRANCE || mode == Mode.BUILD) {
+            // One jump: most of the crowd is already in (time has passed), the last of them walk down.
+            double since = t - packed;
+            return since < 0 ? 0 : 0.7 + 0.3 * Math.min(1, since / 2.0);
+        }
         if (t < few) return 0;
         if (t < more) return 0.22;
         if (t < packed) return 0.6;
@@ -521,7 +556,7 @@ final class StadiumCast {
             Vec3 away = new Vec3(seat.x - c.x, 0, seat.z - c.z).normalize();
             Vec3 entry = seat.add(away.scale(3)).add(0, 3, 0);
             Mood mood = pickMood();
-            boolean seated = crowdForever || (mode == Mode.ENTRANCE && CROWD.size() < SEATS.size() * 0.7);
+            boolean seated = crowdForever || (mode != Mode.FULL && CROWD.size() < SEATS.size() * 0.7);
             Vec3 start = seated ? seat : entry;
             Villager v = villager(FANS[rnd.nextInt(FANS.length)], TYPES[rnd.nextInt(TYPES.length)], start, yawTo(seat, c));
             Actor a = new Actor(v, null, mood, rnd.nextDouble() * 10);

@@ -6,9 +6,10 @@ import com.battlenexus.fabric.client.stadium.StadiumClient.Pose;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * The shots of the stadium show. Montage segments are time jumps: each is its own shot, and the cut
- * between them is hidden by a dip to black ({@link StadiumHud}). Within a segment and through the
- * walk-out, the camera moves on smooth paths and blends (smootherstep arcs) from one framing to the next.
+ * The shots of the stadium show. The build is a time-lapse of jump cuts (a new angle every 1.25 s, or
+ * 1.5 s in the extended show): wide views of the bowl going up and close-ups on a builder at work where
+ * their blocks are appearing. Every montage change is a plain cut. The walk-out moves on smooth paths and
+ * blends (smootherstep arcs) from one framing to the next.
  * Offsets are relative to the field centre {@code c}: x along the field (red end negative), z across it.
  */
 final class StadiumShots {
@@ -28,13 +29,24 @@ final class StadiumShots {
         } else {
             Segment seg = StadiumTimeline.at(StadiumClient.mode(), t);
             double u = t - StadiumTimeline.start(StadiumClient.mode(), seg);
-            id = seg.ordinal() * 10 + subShot(seg, u);
-            p = montage(seg, id % 10, u, c);
+            if (isBuild(seg)) {
+                double len = shotLength();
+                double bu = t - StadiumTimeline.start(StadiumClient.mode(), Segment.FOUNDATION);
+                int n = (int) Math.floor(Math.max(0, bu) / len);
+                id = 1000 + n;
+                p = buildShot(n, (bu - n * len) / len, t, c);
+            } else {
+                id = seg.ordinal() * 10 + subShot(seg, u);
+                p = montage(seg, id % 10, u, c);
+            }
         }
         double now = StadiumClient.now();
         if (id != shotId) {
-            // Montage segment changes cut (behind the dip); everything else blends.
-            boolean cut = shotId < 0 || (id < 100 && shotId < 100 && id / 10 != shotId / 10) || (id >= 100 && shotId < 100);
+            // Montage changes are plain cuts (jumps in time); walk-out shots blend, as do the sub-shots of one segment.
+            boolean bothWalk = id >= 100 && id < 1000 && shotId >= 100 && shotId < 1000;
+            boolean sameSegment = id < 100 && shotId >= 0 && shotId < 100 && id / 10 == shotId / 10;
+            boolean cut = !(bothWalk || sameSegment);
+            if (cut) cuts++;
             prevId = cut ? -1 : shotId;
             shotId = id;
             blendStart = now;
@@ -50,6 +62,51 @@ final class StadiumShots {
     }
 
     private static double prevWalkT;
+    private static int cuts;
+
+    /** How many cuts so far (the cast moves the builders on at each one). */
+    static int cuts() {
+        return cuts;
+    }
+
+    private static boolean isBuild(Segment seg) {
+        return seg == Segment.FOUNDATION || seg == Segment.STRUCTURE || seg == Segment.SEATING || seg == Segment.ROOF;
+    }
+
+    private static double shotLength() {
+        return StadiumClient.mode() == StadiumTimeline.Mode.BUILD ? 1.25 : 1.5;
+    }
+
+    /**
+     * Build shot {@code n} (0..1 through it as {@code s}): wide, close on a builder, low from the field,
+     * close on another builder, round again from a new side each time. Each drifts a little.
+     */
+    private static Pose buildShot(int n, double s, double t, Vec3 c) {
+        double a = 0.7 + n * 1.9;
+        switch (n % 4) {
+            case 1, 3 -> {
+                int b = (n / 2 + n % 3) % com.battlenexus.fabric.arena.StadiumTemplate.SECTIONS;
+                Vec3 w = StadiumCast.builderAim(b, t);
+                if (w != null) {
+                    // From the field side of the builder, a little above, so the new blocks fill the frame behind them.
+                    Vec3 in = new Vec3(c.x - w.x, 0, c.z - w.z);
+                    in = in.lengthSqr() < 1 ? new Vec3(1, 0, 0) : in.normalize();
+                    Vec3 side = new Vec3(-in.z, 0, in.x);
+                    Vec3 cam = w.add(in.scale(6.5)).add(side.scale(2.5 - 1.5 * s)).add(0, 2.6, 0);
+                    return new Pose(cam, w.add(0, 1.0, 0));
+                }
+                return new Pose(at(c, Math.cos(a) * 52, 30, Math.sin(a) * 40), c);
+            }
+            case 2 -> {
+                return new Pose(at(c, Math.cos(a) * 18, 2.2 + s, Math.sin(a) * 14),
+                        at(c, Math.cos(a + Math.PI) * 62, 12 + 4 * s, Math.sin(a + Math.PI) * 46));
+            }
+            default -> {
+                double d = a + 0.12 * s;
+                return new Pose(at(c, Math.cos(d) * 56, 36 - 2 * s, Math.sin(d) * 44), at(c, 0, 2, 0));
+            }
+        }
+    }
 
     static void reset() {
         shotId = -1;
@@ -77,7 +134,7 @@ final class StadiumShots {
     private static int subShot(Segment seg, double u) {
         return switch (seg) {
             case ARRIVAL -> u < 3.2 ? 0 : u < 5.2 ? 1 : 2;
-            case FINALE -> u < 2.6 ? 0 : 1;
+            case FINALE -> StadiumClient.mode() == StadiumTimeline.Mode.BUILD || u >= 2.6 ? 1 : 0;
             default -> 0;
         };
     }
@@ -121,11 +178,15 @@ final class StadiumShots {
             }
             case FINALE -> {
                 if (sub == 0) {
+                    // The foreman (by the red tunnel) checks the blueprints against the finished stadium.
+                    Vec3 fm = foreman;
                     double g = ease(u / 2.6);
-                    return new Pose(at(c, 2.5 - g, 1.9, 15.5 - g), at(c, 0, 1.3, 6.5));
+                    return new Pose(fm.add(3.2 - g * 0.6, 1.8, 2.4), fm.add(0, 1.4, 0));
                 }
-                double g = ease((u - 2.6) / 3.2);
-                return new Pose(at(c, 1.5 - 46 * g, 1.9 + 22 * g, 14.5 + 22 * g), at(c, 0, 1.3 + 7 * g, 6.5 - 16 * g));
+                // The reveal: rising and pulling back over the finished bowl.
+                boolean quick = StadiumClient.mode() == com.battlenexus.fabric.arena.StadiumTimeline.Mode.BUILD;
+                double g = ease(quick ? u / 1.0 : (u - 2.6) / 3.2);
+                return new Pose(at(c, -10 - 36 * g, 6 + 18 * g, 18 + 18 * g), at(c, 0, 2 + 6 * g, -4 - 12 * g));
             }
             case CROWD_FEW -> {
                 double g = ease(u / 3.0);

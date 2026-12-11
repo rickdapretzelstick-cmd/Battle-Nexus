@@ -39,6 +39,10 @@ public final class StadiumTemplate {
     private final short[] blocks;
     /** Per stage: packed positions (x | y << 8 | z << 16) in build order. */
     private final int[][] stages = new int[Stage.values().length][];
+    /** Builders: each built stage is split into this many sections around the bowl, one builder each. */
+    public static final int SECTIONS = 6;
+    /** Per stage, per section: that builder's blocks in the order they go in (null for SITE and HIDDEN). */
+    private final int[][][] sections = new int[Stage.values().length][][];
     /** Seats: stair blocks in the stands facing the field, packed. */
     public final int[] seats;
 
@@ -115,7 +119,8 @@ public final class StadiumTemplate {
         for (Stage st : Stage.values()) {
             List<Integer> l = lists.get(st.ordinal());
             int[] arr = l.stream().mapToInt(Integer::intValue).toArray();
-            stages[st.ordinal()] = order(st, arr, r);
+            if (st == Stage.SITE || st == Stage.HIDDEN) stages[st.ordinal()] = order(st, arr, r);
+            else bySection(st, arr);
         }
         seats = seatList.stream().mapToInt(Integer::intValue).toArray();
     }
@@ -163,6 +168,55 @@ public final class StadiumTemplate {
     private boolean opaque(int x, int y, int z) {
         if (x < 0 || y < 0 || z < 0 || x >= width || y >= height || z >= length) return false;
         return state(x, y, z).isSolidRender(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
+    }
+
+    /** Which builder's section (a wedge of the bowl) a column belongs to. */
+    static int sectionOf(int x, int z) {
+        double a = Math.atan2((z - CZ) / 64.0, (x - CX) / 84.0);
+        int k = (int) Math.floor((a + Math.PI) / (2 * Math.PI) * SECTIONS);
+        return Math.max(0, Math.min(SECTIONS - 1, k));
+    }
+
+    /**
+     * Splits a stage into the builders' sections, each built as one sweep across its wedge in thin slices
+     * (ground to top within a slice), so the place where blocks appear moves steadily round the bowl and a
+     * builder can walk along with it. The stage's overall order takes the sections in step (block i of a
+     * section of n goes in at i/n), so at any moment each builder's newest blocks are the ones appearing
+     * in their section. The wedges start all round the bowl, so the builders never bunch up.
+     */
+    private void bySection(Stage st, int[] arr) {
+        List<List<double[]>> per = new ArrayList<>();
+        for (int k = 0; k < SECTIONS; k++) per.add(new ArrayList<>());
+        for (int p : arr) {
+            int x = x(p), y = y(p), z = z(p);
+            int k = sectionOf(x, z);
+            double a = (Math.atan2((z - CZ) / 64.0, (x - CX) / 84.0) + Math.PI) / (2 * Math.PI) * SECTIONS - k; // 0..1 across the wedge
+            double r = Math.hypot((x - CX) / 84.0, (z - CZ) / 64.0);
+            double key = Math.floor(a * 240) + y / 100.0 + Math.min(0.009, r * 0.003);
+            per.get(k).add(new double[]{key, p});
+        }
+        int[][] out = new int[SECTIONS][];
+        List<double[]> global = new ArrayList<>();
+        for (int k = 0; k < SECTIONS; k++) {
+            List<double[]> l = per.get(k);
+            l.sort((u, v) -> Double.compare(u[0], v[0]));
+            int n = l.size();
+            int[] sec = new int[n];
+            for (int i = 0; i < n; i++) sec[i] = (int) l.get(i)[1];
+            out[k] = sec;
+            for (int i = 0; i < n; i++) global.add(new double[]{(i + 0.5) / n + k * 1e-9, sec[i]});
+        }
+        global.sort((u, v) -> Double.compare(u[0], v[0]));
+        int[] all = new int[global.size()];
+        for (int i = 0; i < all.length; i++) all[i] = (int) global.get(i)[1];
+        stages[st.ordinal()] = all;
+        sections[st.ordinal()] = out;
+    }
+
+    /** Builder {@code k}'s blocks in stage {@code s}, in order (empty for SITE and HIDDEN). */
+    public int[] section(Stage s, int k) {
+        int[][] sec = sections[s.ordinal()];
+        return sec == null ? new int[0] : sec[k];
     }
 
     /** Build order: the field spreads from the middle, walls and seats rise, the roof sweeps round. */

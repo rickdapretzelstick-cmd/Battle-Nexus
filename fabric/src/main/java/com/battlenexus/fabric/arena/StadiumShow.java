@@ -90,7 +90,7 @@ public final class StadiumShow {
     public static ArenaManager.Slot prepare(ServerPlayer p) {
         ArenaManager.Slot slot = ArenaManager.allocateBare(p.server);
         try {
-            if (modeFor(p) == Mode.FULL) {
+            if (StadiumTimeline.builds(modeFor(p))) {
                 ArenaManager.markMontage(slot);
                 StadiumBuilder.emptySite(ArenaManager.level(p.server), slot.center());
             } else {
@@ -191,7 +191,7 @@ public final class StadiumShow {
         double t = seconds();
         ServerLevel level = ArenaManager.level(server);
         try {
-            if (mode == Mode.FULL) build(level, t);
+            if (StadiumTimeline.builds(mode)) build(level, t);
         } catch (RuntimeException e) {
             BattleNexusMod.LOG.warn("[Battle Nexus] stadium construction failed, finishing it at once: {}", e.toString());
             finish(true);
@@ -216,7 +216,7 @@ public final class StadiumShow {
         StadiumTemplate tpl = StadiumTemplate.get();
         for (Stage st : Stage.values()) {
             if (st == Stage.SITE) continue;
-            double[] w = StadiumTimeline.buildWindow(st);
+            double[] w = StadiumTimeline.buildWindow(mode, st);
             int len = tpl.stage(st).length;
             if (placed[st.ordinal()] >= len || t < w[0]) continue;
             double f = Math.min(1, (t - w[0]) / Math.max(0.05, w[1] - w[0]));
@@ -229,7 +229,7 @@ public final class StadiumShow {
     private void beginWalk(ServerPlayer p) {
         walking = true;
         entranceTick = server.getTickCount();
-        if (mode == Mode.FULL) StadiumBuilder.buildAll(ArenaManager.level(server), slot.center()); // anything left
+        if (StadiumTimeline.builds(mode)) StadiumBuilder.buildAll(ArenaManager.level(server), slot.center()); // anything left
         Vec3 start = tunnelStart(slot, side);
         ArenaManager.bringInAt(p, start, yawToField(side), GameType.ADVENTURE);
         if (opponent != null) opponent.setInvisible(false);
@@ -274,7 +274,7 @@ public final class StadiumShow {
         RUNNING.remove(player, this);
         ServerPlayer p = server.getPlayerList().getPlayer(player);
         try {
-            if (mode == Mode.FULL) StadiumBuilder.buildAll(ArenaManager.level(server), slot.center());
+            if (StadiumTimeline.builds(mode)) StadiumBuilder.buildAll(ArenaManager.level(server), slot.center());
         } catch (RuntimeException e) {
             BattleNexusMod.LOG.warn("[Battle Nexus] finishing the stadium failed: {}", e.toString());
         }
