@@ -46,6 +46,69 @@ public final class NexusUi {
                     boolean removed = NexusServices.registration().unregister(ctx.player().getUUID(), payload.key());
                     notice(ctx.player(), removed ? "Registration removed." : "That registration was not found.", !removed);
                 }));
+        ServerPlayNetworking.registerGlobalReceiver(NexusPayloads.RequestPcPage.TYPE, (payload, ctx) ->
+                ctx.server().execute(() -> sendPage(ctx.player(), payload.page())));
+        ServerPlayNetworking.registerGlobalReceiver(NexusPayloads.RegisterPc.TYPE, (payload, ctx) ->
+                ctx.server().execute(() -> {
+                    Pokemon pk = pageSlot(ctx.player(), payload.page(), payload.slot());
+                    if (pk == null) notice(ctx.player(), "That slot is empty.", true);
+                    else register(ctx.player(), pk);
+                    sendPage(ctx.player(), payload.page());
+                }));
+    }
+
+    // ---- the party and PC boxes, page by page (0 = party, 1… = boxes) ----
+
+    /** How many pages: the party and every PC box. */
+    static int pages(ServerPlayer p) {
+        try {
+            return 1 + PlayerExtensionsKt.pc(p).getBoxes().size();
+        } catch (RuntimeException e) {
+            return 1;
+        }
+    }
+
+    /** The Pokémon at a page's slot, or null (also for slots that don't exist). */
+    static Pokemon pageSlot(ServerPlayer p, int page, int slot) {
+        try {
+            if (page == 0) return slot >= 0 && slot < 6 ? PlayerExtensionsKt.party(p).get(slot) : null;
+            var boxes = PlayerExtensionsKt.pc(p).getBoxes();
+            if (page < 1 || page > boxes.size() || slot < 0 || slot >= 30) return null;
+            return boxes.get(page - 1).get(slot);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static void sendPage(ServerPlayer p, int page) {
+        if (!ServerPlayNetworking.canSend(p, NexusPayloads.PcPage.TYPE)) return;
+        int pages = pages(p);
+        page = Math.floorMod(page, pages);
+        var registered = new java.util.HashSet<UUID>();
+        for (Registration r : NexusServices.registration().registrations(p.getUUID())) registered.add(r.snapshot().pokemonUuid());
+        JsonObject o = new JsonObject();
+        o.addProperty("page", page);
+        o.addProperty("pages", pages);
+        o.addProperty("title", page == 0 ? "Party" : "Box " + page);
+        JsonArray slots = new JsonArray();
+        int size = page == 0 ? 6 : 30;
+        for (int i = 0; i < size; i++) {
+            Pokemon pk = pageSlot(p, page, i);
+            if (pk == null) continue;
+            JsonObject s = new JsonObject();
+            s.addProperty("slot", i);
+            s.addProperty("species", pk.getSpecies().resourceIdentifier.toString());
+            JsonArray aspects = new JsonArray();
+            pk.getAspects().forEach(aspects::add);
+            s.add("aspects", aspects);
+            s.addProperty("name", pk.getSpecies().getName());
+            s.addProperty("level", pk.getLevel());
+            s.addProperty("shiny", pk.getShiny());
+            s.addProperty("registered", registered.contains(pk.getUuid()));
+            slots.add(s);
+        }
+        o.add("slots", slots);
+        ServerPlayNetworking.send(p, new NexusPayloads.PcPage(o.toString()));
     }
 
     /** The Registrar / {@code /nexus menu}: the Battle Nexus screen, or the chest menu for players without the mod. */
@@ -130,6 +193,10 @@ public final class NexusUi {
             notice(p, "That party slot is empty.", true);
             return;
         }
+        register(p, pk);
+    }
+
+    private static void register(ServerPlayer p, Pokemon pk) {
         RegistrationService.Result result = NexusServices.registration().register(p.server, p.getUUID(), pk);
         switch (result) {
             case RegistrationService.Accepted ok -> notice(p, (ok.replacedExisting() ? "Updated " : "Registered ")

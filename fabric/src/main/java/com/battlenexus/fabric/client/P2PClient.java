@@ -1,17 +1,20 @@
 package com.battlenexus.fabric.client;
 
 import com.battlenexus.core.crawler.Crawler;
+import com.battlenexus.core.identity.LocalIdentity;
 import com.battlenexus.core.match.MatchRules;
 import com.battlenexus.core.receipt.MatchReceipt;
-import com.battlenexus.core.receipt.RatingReplay;
 import com.battlenexus.fabric.BattleNexusMod;
-import com.battlenexus.fabric.p2p.Matchmaker;
+import com.battlenexus.fabric.net.NexusPayloads;
 import com.battlenexus.fabric.p2p.MinecraftIdentity;
+import com.battlenexus.fabric.p2p.ReceiptBook;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.server.IntegratedServer;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -23,14 +26,18 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * The client half of "Find Match": gets this account's Mojang certificate, hands it to the matchmaker
- * in the player's own world (the private key never leaves this computer), and fetches the public ladder.
+ * The client half of online play (Find Match and friends), on any world or server with Battle Nexus.
  *
- * <p>Matches start from single-player (your own world, possibly opened to LAN): the battle runs in your
- * world and the other player's runs in theirs.
+ * <p>The matchmaker runs on the logical server the player is on (see P2PSessions). This side sends it the
+ * account's Mojang certificate and the friends list kept on this computer, signs what it asks for (only
+ * Battle Nexus texts: the account key never leaves this computer), keeps a copy of every result, and holds
+ * the latest state for the screen. It also fetches the public ladder.
  */
 public final class P2PClient {
     private P2PClient() {}
@@ -38,9 +45,11 @@ public final class P2PClient {
     private static volatile String notice = "";
     private static volatile boolean noticeError;
     private static volatile boolean starting;
+    private static volatile JsonObject state;
+    private static volatile Optional<LocalIdentity> identity = Optional.empty();
+    private static volatile CompletableFuture<Boolean> hello;
+    private static volatile String savedFriends = "";
 
-    public static String notice() { return notice; }
-    public static boolean noticeError() { return noticeError; }
     public static boolean starting() { return starting; }
 
     private static void say(String text, boolean error) {
@@ -48,83 +57,285 @@ public final class P2PClient {
         noticeError = error;
     }
 
-    public static Matchmaker matchmaker() {
-        Matchmaker m = Matchmaker.current();
-        Minecraft mc = Minecraft.getInstance();
-        if (m == null || mc.player == null || !m.account().equals(mc.player.getUUID())) return null;
-        return m;
+    /** A message for the status bar: ours, or the server's answer to the last button. */
+    public static String notice() {
+        JsonObject s = state;
+        if (!notice.isEmpty()) return notice;
+        if (s != null && s.has("error")) return s.get("error").getAsString();
+        if (s != null && s.has("notice")) return s.get("notice").getAsString();
+        return "";
     }
 
-    /** Can this game search at all (single-player world, signed in)? Null when yes, else why not. */
+    public static boolean noticeError() {
+        JsonObject s = state;
+        return notice.isEmpty() ? s != null && (s.has("error") || s.has("notice")) : noticeError;
+    }
+
+    /** Null when online play can be used here, else why not. */
     public static String unavailable() {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.getSingleplayerServer() == null) return "Find Match starts from your own single-player world.";
+        if (mc.player == null) return "Join a world first.";
+        if (!ClientPlayNetworking.canSend(NexusPayloads.P2PHello.TYPE)) return "This server doesn't have Battle Nexus installed.";
+        JsonObject s = state;
+        if (s != null && s.has("error")) return s.get("error").getAsString();
         return null;
     }
 
-    public static void findMatch(MatchRules.GameType type, MatchRules.LevelRule levels) {
+    // ---- connecting ----
+
+    /** Sends this account's certificate to the server once per world (again after it changes). */
+    public static synchronized CompletableFuture<Boolean> connect() {
+        if (hello != null && !hello.isCompletedExceptionally() && !(hello.isDone() && !hello.join())) return hello;
         Minecraft mc = Minecraft.getInstance();
-        IntegratedServer server = mc.getSingleplayerServer();
-        if (server == null || mc.player == null) {
-            say("Find Match starts from your own single-player world.", true);
-            return;
+        CompletableFuture<Boolean> h = new CompletableFuture<>();
+        hello = h;
+        if (mc.player == null || !ClientPlayNetworking.canSend(NexusPayloads.P2PHello.TYPE)) {
+            h.complete(false);
+            return h;
         }
-        if (starting) return;
         starting = true;
         say("Getting your account's Mojang certificate…", false);
-        java.util.UUID account = mc.player.getUUID();
-        MinecraftIdentity.fetchLocal().whenComplete((identity, error) -> mc.execute(() -> {
+        MinecraftIdentity.fetchLocal().whenComplete((id, error) -> mc.execute(() -> {
             starting = false;
-            if (error != null || identity == null || identity.isEmpty()) {
-                say("Your account has no Mojang certificate (offline or not signed in with a Microsoft account), so it can't play ranked online.", true);
+            if (error != null || id == null || id.isEmpty()) {
+                say("Your account has no Mojang certificate (offline, or not signed in with a Microsoft account), so it can't play online.", true);
+                h.complete(false);
                 return;
             }
-            if (!identity.get().uuid().equals(account)) {
-                say("The certificate is for a different account than the one playing.", true);
+            identity = id;
+            LocalIdentity me = id.get();
+            JsonObject o = new JsonObject();
+            o.add("cert", me.certificate().toJson());
+            o.addProperty("name", me.name());
+            JsonArray friends = loadFriends(me.uuid());
+            savedFriends = friends.toString();
+            o.add("friends", friends);
+            if (!ClientPlayNetworking.canSend(NexusPayloads.P2PHello.TYPE)) {
+                h.complete(false);
                 return;
             }
-            server.execute(() -> {
-                try {
-                    Matchmaker m = Matchmaker.forThisGame(server, identity.get());
-                    var player = server.getPlayerList().getPlayer(account);
-                    String why = player == null ? "You're not in the world yet." : m.search(player, type, levels);
-                    say(why == null ? "" : why, why != null);
-                } catch (Exception e) {
-                    BattleNexusMod.LOG.warn("[Battle Nexus] Find Match could not start", e);
-                    say("Couldn't open the network connection: " + e.getMessage(), true);
+            ClientPlayNetworking.send(new NexusPayloads.P2PHello(o.toString()));
+            // On someone else's world or server, hand over the results kept here (they check the signatures).
+            if (mc.getSingleplayerServer() == null) {
+                for (MatchReceipt r : ownBook(me.uuid()).recent(30)) {
+                    JsonObject a = new JsonObject();
+                    a.addProperty("a", "receipt");
+                    a.add("r", r.toJson());
+                    String json = a.toString();
+                    if (json.getBytes(StandardCharsets.UTF_8).length <= NexusPayloads.MAX_C2S_JSON) {
+                        ClientPlayNetworking.send(new NexusPayloads.P2PAction(json));
+                    }
+                }
+            }
+            say("", false);
+            h.complete(true);
+        }));
+        return h;
+    }
+
+    /** Left the world or server. */
+    public static synchronized void reset() {
+        hello = null;
+        state = null;
+        say("", false);
+        starting = false;
+    }
+
+    /** Joined a world: start right away when there are friends to show as online. */
+    public static void joined() {
+        Minecraft mc = Minecraft.getInstance();
+        UUID account = mc.getUser().getProfileId();
+        if (account != null && !loadFriends(account).isEmpty()) connect();
+    }
+
+    private static void send(JsonObject action) {
+        say("", false);
+        connect().thenAccept(ok -> {
+            if (ok) Minecraft.getInstance().execute(() -> {
+                if (ClientPlayNetworking.canSend(NexusPayloads.P2PAction.TYPE)) {
+                    ClientPlayNetworking.send(new NexusPayloads.P2PAction(action.toString()));
                 }
             });
+        });
+    }
+
+    private static JsonObject action(String a) {
+        JsonObject o = new JsonObject();
+        o.addProperty("a", a);
+        return o;
+    }
+
+    // ---- packets from the server (client thread) ----
+
+    public static void onState(String json) {
+        try {
+            JsonObject s = JsonParser.parseString(json).getAsJsonObject();
+            state = s;
+            if (s.has("friends") && s.has("account")) {
+                JsonArray keep = new JsonArray();
+                for (JsonElement e : s.getAsJsonArray("friends")) {
+                    JsonObject f = new JsonObject();
+                    f.addProperty("uuid", e.getAsJsonObject().get("uuid").getAsString());
+                    f.addProperty("name", e.getAsJsonObject().get("name").getAsString());
+                    keep.add(f);
+                }
+                if (!keep.toString().equals(savedFriends)) {
+                    savedFriends = keep.toString();
+                    saveFriends(UUID.fromString(s.get("account").getAsString()), keep);
+                }
+            }
+        } catch (RuntimeException e) {
+            BattleNexusMod.LOG.warn("[Battle Nexus] unreadable online state: {}", e.toString());
+        }
+    }
+
+    public static void onSignRequest(int id, byte[] data) {
+        Optional<LocalIdentity> me = identity;
+        if (me.isEmpty() || !LocalIdentity.signable(data)) {
+            // Only Battle Nexus account proofs and results are ever signed: nothing else, for anyone.
+            ClientPlayNetworking.send(new NexusPayloads.P2PSignature(id, new byte[0], me.isEmpty() ? "no account key" : "refused: not a Battle Nexus text"));
+            return;
+        }
+        me.get().signAsync(data).whenComplete((sig, err) -> Minecraft.getInstance().execute(() -> {
+            if (!ClientPlayNetworking.canSend(NexusPayloads.P2PSignature.TYPE)) return;
+            ClientPlayNetworking.send(err != null || sig == null
+                    ? new NexusPayloads.P2PSignature(id, new byte[0], "could not sign: " + (err == null ? "?" : err.getMessage()))
+                    : new NexusPayloads.P2PSignature(id, sig, ""));
         }));
     }
 
-    public static void stop() {
+    public static void onReceipt(String json) {
         Minecraft mc = Minecraft.getInstance();
-        Matchmaker m = matchmaker();
-        IntegratedServer server = mc.getSingleplayerServer();
-        if (m != null && server != null) server.execute(m::stop);
-    }
-
-    // ---- your own results ----
-
-    /** Your record from the results on this computer: W/L and a rating estimate (opponents' other games unknown). */
-    public static RatingReplay.Standing ownStanding(String format) {
-        Matchmaker m = matchmaker();
-        if (m == null) return null;
-        List<MatchReceipt> mine = m.book().all();
-        if (mine.isEmpty()) return null;
-        String key = m.account() + "|" + format + "|" + mine.size();
-        if (!key.equals(standingKey)) {
-            // Checked when they were signed; replaying here only does the maths (the screen asks every frame).
-            RatingReplay.Result r = RatingReplay.replay(mine, format, (payload, sig) -> true);
-            standing = r.standings().containsKey(m.account()) ? r.of(m.account()) : null;
-            standingKey = key;
+        if (mc.getSingleplayerServer() != null) return; // the same computer: already in this account's book
+        try {
+            MatchReceipt r = MatchReceipt.fromJson(JsonParser.parseString(json).getAsJsonObject());
+            Optional<LocalIdentity> me = identity;
+            if (me.isPresent()) ownBook(me.get().uuid()).add(r);
+        } catch (RuntimeException e) {
+            BattleNexusMod.LOG.warn("[Battle Nexus] unreadable receipt from the server: {}", e.toString());
         }
-        return standing;
     }
 
-    private static volatile String standingKey = "";
-    private static volatile RatingReplay.Standing standing;
+    // ---- what the screen shows ----
 
+    private static JsonObject find() {
+        JsonObject s = state;
+        return s != null && s.has("find") ? s.getAsJsonObject("find") : new JsonObject();
+    }
+
+    private static String str(JsonObject o, String key) {
+        return o.has(key) ? o.get(key).getAsString() : "";
+    }
+
+    public static String findState() {
+        String s = str(find(), "state");
+        return s.isEmpty() ? "IDLE" : s;
+    }
+
+    public static String findStatus() { return str(find(), "status"); }
+    /** NetMatch stage name, or "". */
+    public static String findStage() { return str(find(), "stage"); }
+    public static String findPeer() { return str(find(), "peer"); }
+    public static boolean published() { return find().has("published") && find().get("published").getAsBoolean(); }
+
+    public static UUID account() {
+        JsonObject s = state;
+        try {
+            return s != null && s.has("account") ? UUID.fromString(s.get("account").getAsString()) : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** {rating, deviation, wins, losses} in a format, or null. */
+    public static JsonObject standing(String format) {
+        JsonObject s = state;
+        if (s == null || !s.has("standings")) return null;
+        JsonObject st = s.getAsJsonObject("standings");
+        return st.has(format) ? st.getAsJsonObject(format) : null;
+    }
+
+    public static JsonArray history() {
+        JsonObject s = state;
+        return s != null && s.has("history") ? s.getAsJsonArray("history") : new JsonArray();
+    }
+
+    public static JsonArray friends() {
+        JsonObject s = state;
+        return s != null && s.has("friends") ? s.getAsJsonArray("friends") : new JsonArray();
+    }
+
+    public static boolean friendsReady() { return state != null && state.has("friends"); }
+    public static boolean friendsChecked() { JsonObject s = state; return s != null && s.has("friendsChecked") && s.get("friendsChecked").getAsBoolean(); }
+    public static String friendStatus() { JsonObject s = state; return s == null ? "" : str(s, "friendStatus"); }
+    public static boolean friendStatusError() { JsonObject s = state; return s != null && s.has("friendStatusError") && s.get("friendStatusError").getAsBoolean(); }
+
+    /** The friend battle under way or last played: {stage, peer, failure}, or null. */
+    public static JsonObject friendMatch() {
+        JsonObject s = state;
+        return s != null && s.has("friendMatch") ? s.getAsJsonObject("friendMatch") : null;
+    }
+
+    // ---- buttons ----
+
+    public static void findMatch(MatchRules.GameType type, MatchRules.LevelRule levels) {
+        JsonObject a = action("find");
+        a.addProperty("type", type.name());
+        a.addProperty("levels", levels.name());
+        send(a);
+    }
+
+    public static void stop() { send(action("stop")); }
+
+    public static void addFriend(String name) {
+        JsonObject a = action("add");
+        a.addProperty("name", name);
+        send(a);
+    }
+
+    public static void friendAction(String what, UUID friend) {
+        JsonObject a = action(what);
+        a.addProperty("uuid", friend.toString());
+        send(a);
+    }
+
+    public static void invite(UUID friend, MatchRules.GameType type, MatchRules.LevelRule levels) {
+        JsonObject a = action("invite");
+        a.addProperty("uuid", friend.toString());
+        a.addProperty("type", type.name());
+        a.addProperty("levels", levels.name());
+        send(a);
+    }
+
+    // ---- kept on this computer ----
+
+    private static Path friendsFile(UUID account) {
+        return FabricLoader.getInstance().getConfigDir().resolve("battle_nexus").resolve("friends_" + account + ".json");
+    }
+
+    static JsonArray loadFriends(UUID account) {
+        try {
+            Path p = friendsFile(account);
+            if (Files.exists(p)) return JsonParser.parseString(Files.readString(p, StandardCharsets.UTF_8)).getAsJsonArray();
+        } catch (Exception e) {
+            BattleNexusMod.LOG.warn("[Battle Nexus] could not read the friends list: {}", e.toString());
+        }
+        return new JsonArray();
+    }
+
+    private static void saveFriends(UUID account, JsonArray list) {
+        try {
+            Path p = friendsFile(account);
+            Files.createDirectories(p.getParent());
+            Files.writeString(p, list.toString(), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            BattleNexusMod.LOG.warn("[Battle Nexus] could not save the friends list: {}", e.toString());
+        }
+    }
+
+    private static ReceiptBook ownBook(UUID account) {
+        return ReceiptBook.forAccount(FabricLoader.getInstance().getConfigDir(), account);
+    }
     // ---- the public ladder ----
 
     private record Cached(JsonObject board, long at) {}

@@ -74,8 +74,12 @@ class NexusRecordsTest {
             assertEquals(2, got.seq());
             assertArrayEquals("second".getBytes(), (byte[]) got.value());
 
-            // Rolling back to an older version is refused by every node.
-            assertEquals(0, a.putMutable(key, salt, 1, "rollback", T));
+            // Rolling back to an older version doesn't take: nodes holding version 2 refuse it, and a node that
+            // held nothing yet may store it, but readers take the highest version they find.
+            a.putMutable(key, salt, 1, "rollback", T);
+            DhtClient.MutableItem after = b.getMutable(DhtClient.rawEd25519(key.getPublic()), salt, T);
+            assertEquals(2, after.seq());
+            assertArrayEquals("second".getBytes(), (byte[]) after.value());
 
             // A forged signature is refused by the node it is sent to.
             byte[] target = DhtClient.mutableTarget(DhtClient.rawEd25519(key.getPublic()), salt);

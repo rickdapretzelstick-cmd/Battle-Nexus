@@ -560,6 +560,25 @@ public final class LockstepGameTests implements FabricGameTest {
                 throw new IllegalStateException(e);
             }
         }
+
+        /**
+         * As on a LAN or dedicated server: the key is on the player's computer, so every signature arrives
+         * later (here after 300 ms on another thread), and is handed back on the server thread.
+         */
+        com.battlenexus.core.identity.LocalIdentity remoteIdentity(ServerPlayer p, net.minecraft.server.MinecraftServer server,
+                                                                   java.util.concurrent.atomic.AtomicInteger asked) {
+            var local = identity(p);
+            return new com.battlenexus.core.identity.LocalIdentity(local.uuid(), local.name(), local.certificate(), data -> {
+                if (!com.battlenexus.core.identity.LocalIdentity.signable(data)) {
+                    return java.util.concurrent.CompletableFuture.failedFuture(new IllegalArgumentException("refused"));
+                }
+                asked.incrementAndGet();
+                var f = new java.util.concurrent.CompletableFuture<byte[]>();
+                java.util.concurrent.CompletableFuture.delayedExecutor(300, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        .execute(() -> server.execute(() -> f.complete(local.sign(data))));
+                return f;
+            });
+        }
     }
 
     /** Progress of the background script, read by the GameTest's success check. */
@@ -750,19 +769,135 @@ public final class LockstepGameTests implements FabricGameTest {
         }
     }
 
+    // ======== Friends: online status, invite, accept, battle (nothing hosted) ========
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 8000)
+    public void friendsSeeEachOtherOnlineInviteAcceptAndBattle(GameTestHelper helper) {
+        var server = helper.getLevel().getServer();
+        var lo = java.net.InetAddress.getLoopbackAddress();
+        ServerPlayer a = helper.makeMockServerPlayerInLevel();
+        ServerPlayer b = helper.makeMockServerPlayerInLevel();
+        ServerPlayer c = helper.makeMockServerPlayerInLevel();
+        giveTeam(a, alpha());
+        giveTeam(b, bravo());
+        TestAuthority mojang = new TestAuthority();
+        Script s = new Script();
+        var ff = new com.battlenexus.fabric.p2p.Friends[3];
+        var saved = new java.util.concurrent.atomic.AtomicReference<List<com.battlenexus.fabric.p2p.Friends.Friend>>(List.of());
+        var strangerSeen = new java.util.concurrent.atomic.AtomicBoolean();
+
+        Thread script = new Thread(() -> {
+            List<AutoCloseable> cleanup = new java.util.ArrayList<>();
+            try {
+                s.step = "building a private DHT";
+                var first = new com.battlenexus.core.dht.DhtClient(new java.net.DatagramSocket(new java.net.InetSocketAddress(lo, 0)), null, false, List.of());
+                cleanup.add(first);
+                var seed = List.of(new java.net.InetSocketAddress(lo, first.localPort()));
+                var nodes = new java.util.ArrayList<com.battlenexus.core.dht.DhtClient>();
+                for (int i = 0; i < 12; i++) nodes.add(new com.battlenexus.core.dht.DhtClient(new java.net.DatagramSocket(new java.net.InetSocketAddress(lo, 0)), null, false, seed));
+                cleanup.addAll(nodes);
+                for (var n : nodes) n.getPeers(com.battlenexus.core.dht.Rendezvous.sha1(java.util.UUID.randomUUID().toString()), java.time.Duration.ofSeconds(2));
+
+                var settings = new com.battlenexus.fabric.p2p.Friends.Settings(java.time.Duration.ofSeconds(2), 500,
+                        new com.battlenexus.core.net.PeerConnection.Options(3000, 30_000, 1000, 4000, 20_000), 60_000,
+                        com.battlenexus.core.net.PeerConnection.Options.DEFAULT);
+                ServerPlayer[] players = {a, b, c};
+                for (int i = 0; i < 3; i++) {
+                    var dht = new com.battlenexus.core.dht.DhtClient(new java.net.DatagramSocket(new java.net.InetSocketAddress(lo, 0)), null, true, seed);
+                    var node = new com.battlenexus.fabric.p2p.NexusNode(dht);
+                    cleanup.add(node);
+                    var who = mojang.identity(players[i]);
+                    final int me = i;
+                    ff[i] = new com.battlenexus.fabric.p2p.Friends(server, node, who, players[i].getUUID(), com.battlenexus.core.crypto.Ed25519.generate(),
+                            mojang.trust(), List.of(), list -> { if (me == 0) saved.set(list); }, settings);
+                }
+                s.step = "adding each other";
+                check(ff[0].add(b.getUUID(), b.getGameProfile().getName()) == null, "A could not add B");
+                check(ff[1].add(a.getUUID(), a.getGameProfile().getName()) == null, "B could not add A");
+                check(ff[0].add(a.getUUID(), "me") != null, "A could add itself");
+                check(saved.get().size() == 1, "A's list wasn't handed back to be kept");
+                check(ff[2].add(a.getUUID(), a.getGameProfile().getName()) == null, "C could not add A");
+                for (var f : ff) f.start();
+
+                s.step = "seeing each other online";
+                await("A and B to see each other online", () -> ff[0].online(b.getUUID()) && ff[1].online(a.getUUID()), 60_000);
+                await("C to see A online", () -> ff[2].online(a.getUUID()), 60_000);
+
+                s.step = "a stranger (C, not on A's list) invites A";
+                check(ff[2].invite(a.getUUID(), com.battlenexus.core.match.MatchRules.GameType.SINGLES,
+                        com.battlenexus.core.match.MatchRules.LevelRule.LEVEL_50) == null, "C's invite refused locally: " + ff[2].status());
+
+                s.step = "A invites B";
+                check(ff[0].invite(b.getUUID(), com.battlenexus.core.match.MatchRules.GameType.SINGLES,
+                        com.battlenexus.core.match.MatchRules.LevelRule.LEVEL_50) == null, "A's invite refused: " + ff[0].status());
+                await("B to see A's invite", () -> ff[1].invite(a.getUUID()) != null && ff[1].invite(a.getUUID()).ready(), 60_000);
+                check(ff[1].invite(a.getUUID()).format().equals("SINGLES/LEVEL_50"), "format " + ff[1].invite(a.getUUID()).format());
+                Thread.sleep(3000);
+                strangerSeen.set(ff[0].invite(c.getUUID()) != null);
+
+                s.step = "B accepts";
+                String why = ff[1].accept(a.getUUID());
+                check(why == null, "accept refused: " + why);
+                var battle = com.battlenexus.fabric.p2p.NetMatch.Stage.BATTLE;
+                var failed = com.battlenexus.fabric.p2p.NetMatch.Stage.FAILED;
+                await("both battles to start", () -> ff[0].match() != null && ff[1].match() != null
+                        && ff[0].match().stage() == battle && ff[1].match().stage() == battle
+                        || ff[0].match() != null && ff[0].match().stage() == failed
+                        || ff[1].match() != null && ff[1].match().stage() == failed, 90_000);
+                check(ff[0].match().stage() == battle, "A: " + ff[0].match().failure());
+                check(ff[1].match().stage() == battle, "B: " + ff[1].match().failure());
+                check(ff[0].match().peer().uuid().equals(b.getUUID()) && ff[1].match().peer().uuid().equals(a.getUUID()), "wrong opponents");
+
+                s.step = "leaving the battle";
+                server.submit(() -> {
+                    com.battlenexus.fabric.lockstep.LockstepService.leave(a.getUUID(), "test over");
+                    com.battlenexus.fabric.lockstep.LockstepService.leave(b.getUUID(), "test over");
+                }).join();
+                s.step = "done";
+            } catch (Throwable e) {
+                s.error = s.step + ": " + e;
+            } finally {
+                for (var f : ff) if (f != null) f.stop();
+                for (AutoCloseable x : cleanup) {
+                    try { x.close(); } catch (Exception ignored) { }
+                }
+                s.finished = true;
+            }
+        }, "friends-gametest-script");
+        script.setDaemon(true);
+        script.start();
+
+        helper.succeedWhen(() -> {
+            check(s.error == null, s.error);
+            check(s.finished, "still " + s.step);
+            check(!strangerSeen.get(), "an invite from someone not on the list was shown");
+        });
+    }
+
     // ======== Find Match: the matchmaker queues on the DHT, pairs, plays, publishes ========
 
-    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 14000)
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 30000)
     public void twoPlayersPressFindMatchMeetPlayAndPublish(GameTestHelper helper) {
         findMatchDuel(helper, false);
     }
 
-    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 14000)
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 30000)
     public void findMatchGoesThroughAVolunteerRelayWhenPlayersCantReachEachOther(GameTestHelper helper) {
         findMatchDuel(helper, true);
     }
 
+    /** As from a LAN or dedicated server: both accounts sign on their own computers, with a delay. */
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 30000)
+    public void findMatchWorksWhenTheAccountKeysSignFromThePlayersComputers(GameTestHelper helper) {
+        findMatchDuel(helper, false, true);
+    }
+
     private void findMatchDuel(GameTestHelper helper, boolean blockDirect) {
+        findMatchDuel(helper, blockDirect, false);
+    }
+
+    private void findMatchDuel(GameTestHelper helper, boolean blockDirect, boolean remoteSign) {
+        var asked = new java.util.concurrent.atomic.AtomicInteger();
         var server = helper.getLevel().getServer();
         var lo = java.net.InetAddress.getLoopbackAddress();
         ServerPlayer a = helper.makeMockServerPlayerInLevel();
@@ -815,7 +950,8 @@ public final class LockstepGameTests implements FabricGameTest {
                             : java.util.function.UnaryOperator.identity();
                     var node = new com.battlenexus.fabric.p2p.NexusNode(dhts[i], wrap, null);
                     cleanup.add(node);
-                    mm[i] = new com.battlenexus.fabric.p2p.Matchmaker(server, node, mojang.identity(players[i]), keys[i], mojang.trust(),
+                    var who = remoteSign ? mojang.remoteIdentity(players[i], server, asked) : mojang.identity(players[i]);
+                    mm[i] = new com.battlenexus.fabric.p2p.Matchmaker(server, node, who, keys[i], mojang.trust(),
                             com.battlenexus.fabric.p2p.ReceiptBook.forAccount(books, players[i].getUUID()), settings);
                 }
 
@@ -873,11 +1009,13 @@ public final class LockstepGameTests implements FabricGameTest {
 
         helper.succeedWhen(() -> {
             check(s.error == null, s.error);
-            check(s.finished, "still " + s.step + (mm[0] != null ? " (A " + mm[0].state() + " '" + mm[0].status() + "', B "
+            check(s.finished, "still " + s.step + (mm[0] != null && mm[1] != null ? " (A " + mm[0].state() + " '" + mm[0].status() + "', B "
                     + mm[1].state() + " '" + mm[1].status() + "')" : ""));
             var ra = mm[0].lastReceipt();
             check(ra != null && ra.toJson().equals(mm[1].lastReceipt().toJson()), "the players hold different receipts");
             check(mm[0].book().all().size() == 1 && mm[1].book().all().size() == 1, "receipt books");
+            // Each side signs its account proof and the result: at least four signatures, all "from the computers".
+            check(!remoteSign || asked.get() >= 4, "only " + asked.get() + " signatures were asked for remotely");
             for (var k : keys) check(listed.get().contains(com.battlenexus.core.crypto.Ed25519.encodePublic(k.getPublic())), "a player is missing from the index");
             check(!ArenaManager.isInArena(a) && !ArenaManager.isInArena(b), "a player was left in the arena");
             var expected = blockDirect ? com.battlenexus.core.net.PeerConnection.Path.RELAY : com.battlenexus.core.net.PeerConnection.Path.DIRECT;

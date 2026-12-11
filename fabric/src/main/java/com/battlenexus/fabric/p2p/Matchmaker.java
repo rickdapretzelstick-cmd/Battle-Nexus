@@ -60,6 +60,8 @@ public final class Matchmaker {
     private final MinecraftServer server;
     private final NexusNode node;
     private final LocalIdentity me;
+    /** The player's id on this server: the account's id, except on offline-mode servers. */
+    private final UUID playerId;
     private final KeyPair install;
     private final String installB64;
     private final MojangTrust trust;
@@ -73,13 +75,19 @@ public final class Matchmaker {
     private volatile MatchReceipt lastReceipt;
     private volatile boolean stopRequested;
     private volatile boolean published;
-    private boolean republishing;
+    private java.util.concurrent.ScheduledFuture<?> republishing;
 
     public Matchmaker(MinecraftServer server, NexusNode node, LocalIdentity me, KeyPair install, MojangTrust trust,
+                      ReceiptBook book, Settings settings) {
+        this(server, node, me, me.uuid(), install, trust, book, settings);
+    }
+
+    public Matchmaker(MinecraftServer server, NexusNode node, LocalIdentity me, UUID playerId, KeyPair install, MojangTrust trust,
                       ReceiptBook book, Settings settings) {
         this.server = server;
         this.node = node;
         this.me = me;
+        this.playerId = playerId;
         this.install = install;
         this.installB64 = Ed25519.encodePublic(install.getPublic());
         this.trust = trust;
@@ -87,30 +95,6 @@ public final class Matchmaker {
         this.settings = settings;
     }
 
-    // ---- the one this game uses (single-player: one account) ----
-
-    private static volatile Matchmaker current;
-
-    public static Matchmaker current() { return current; }
-
-    /** The matchmaker for this game and account, made on first use. */
-    public static synchronized Matchmaker forThisGame(MinecraftServer server, LocalIdentity me) throws java.net.SocketException {
-        Matchmaker m = current;
-        if (m != null && m.server == server && m.me.uuid().equals(me.uuid())) return m;
-        if (m != null) m.stop();
-        m = new Matchmaker(server, NexusNode.shared(), me, MinecraftIdentity.installKey(me.uuid()), MinecraftIdentity.trust(server),
-                ReceiptBook.forAccount(net.fabricmc.loader.api.FabricLoader.getInstance().getConfigDir(), me.uuid()), Settings.DEFAULT);
-        current = m;
-        m.startRepublishing();
-        return m;
-    }
-
-    /** The world is closing. */
-    public static synchronized void shutdown(MinecraftServer server) {
-        if (current != null) current.stop();
-        current = null;
-        NexusNode.shutdown();
-    }
 
     // ---- state, for the screen ----
 
@@ -132,7 +116,7 @@ public final class Matchmaker {
      * @return why it can't start, or null
      */
     public synchronized String search(ServerPlayer player, MatchRules.GameType type, MatchRules.LevelRule levels) {
-        if (!player.getUUID().equals(me.uuid())) return "That's not the account signed in on this computer.";
+        if (!player.getUUID().equals(playerId)) return "That's not this player.";
         if (state == State.SEARCHING || state == State.PLAYING) return "Already " + (state == State.PLAYING ? "playing." : "searching.");
         String problem = LockstepService.problem(player, type);
         if (problem != null) return problem;
@@ -151,6 +135,13 @@ public final class Matchmaker {
             }
         });
         return null;
+    }
+
+    /** The player left: stop searching and republishing (a battle under way ends with the player leaving). */
+    public synchronized void close() {
+        stop();
+        if (republishing != null) republishing.cancel(false);
+        republishing = null;
     }
 
     /** Stops searching. A battle already under way is not called off from here (give up in the battle instead). */
@@ -194,10 +185,10 @@ public final class Matchmaker {
             // pick the same one from the DHT's list without talking.
             InetSocketAddress relay = Relays.choose(matchId.toString(), Relays.find(dht, settings.lookup()), List.of(self, partner));
             NetMatch m = onServer(() -> {
-                ServerPlayer p = server.getPlayerList().getPlayer(me.uuid());
+                ServerPlayer p = server.getPlayerList().getPlayer(playerId);
                 if (p == null || stopRequested) return null;
                 if (LockstepService.problem(p, type) != null) return null;
-                return NetMatch.start(server, p, matchId, null, type, levels, me, installB64, trust, node.mux, partner, relay,
+                return NetMatch.start(server, p, matchId, null, type, levels, me, installB64, trust, node.mux, node.route(partner), relay,
                         settings.options(), r -> { });
             });
             if (m == null) {
@@ -268,10 +259,9 @@ public final class Matchmaker {
         return stored;
     }
 
-    private synchronized void startRepublishing() {
-        if (republishing) return;
-        republishing = true;
-        node.work.scheduleWithFixedDelay(() -> {
+    public synchronized void startRepublishing() {
+        if (republishing != null) return;
+        republishing = node.work.scheduleWithFixedDelay(() -> {
             try {
                 if (state != State.SEARCHING && state != State.PLAYING) publish();
             } catch (Throwable t) {
@@ -324,7 +314,7 @@ public final class Matchmaker {
 
     private void tell(Component message) {
         server.execute(() -> {
-            ServerPlayer p = server.getPlayerList().getPlayer(me.uuid());
+            ServerPlayer p = server.getPlayerList().getPlayer(playerId);
             if (p != null) p.sendSystemMessage(message);
         });
     }

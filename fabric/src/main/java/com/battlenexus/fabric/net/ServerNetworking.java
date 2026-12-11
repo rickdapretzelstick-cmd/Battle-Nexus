@@ -46,7 +46,16 @@ public final class ServerNetworking {
         ServerLifecycleEvents.SERVER_STOPPING.register(com.battlenexus.fabric.practice.PracticeService::shutdown);
         com.battlenexus.fabric.practice.PracticeService.init();
         ServerLifecycleEvents.SERVER_STOPPING.register(com.battlenexus.fabric.lockstep.LockstepService::shutdown);
-        ServerLifecycleEvents.SERVER_STOPPING.register(com.battlenexus.fabric.p2p.Matchmaker::shutdown);
+        ServerLifecycleEvents.SERVER_STOPPING.register(com.battlenexus.fabric.p2p.P2PSessions::shutdown);
+        ServerTickEvents.END_SERVER_TICK.register(com.battlenexus.fabric.p2p.P2PSessions::tick);
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> server.execute(() ->
+                com.battlenexus.fabric.p2p.P2PSessions.leave(handler.getPlayer().getUUID())));
+        ServerPlayNetworking.registerGlobalReceiver(NexusPayloads.P2PHello.TYPE, (payload, ctx) ->
+                ctx.server().execute(() -> com.battlenexus.fabric.p2p.P2PSessions.hello(ctx.server(), ctx.player(), payload.json())));
+        ServerPlayNetworking.registerGlobalReceiver(NexusPayloads.P2PAction.TYPE, (payload, ctx) ->
+                ctx.server().execute(() -> com.battlenexus.fabric.p2p.P2PSessions.action(ctx.server(), ctx.player(), payload.json())));
+        ServerPlayNetworking.registerGlobalReceiver(NexusPayloads.P2PSignature.TYPE, (payload, ctx) ->
+                ctx.server().execute(() -> com.battlenexus.fabric.p2p.P2PSessions.signature(ctx.player(), payload.requestId(), payload.signature(), payload.error())));
         com.battlenexus.fabric.lockstep.LockstepService.init();
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
             NexusServices.roster().detach();

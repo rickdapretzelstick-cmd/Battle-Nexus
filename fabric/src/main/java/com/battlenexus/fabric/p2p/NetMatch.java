@@ -84,7 +84,6 @@ public final class NetMatch implements PeerConnection.Listener, AccountBinding.L
                                  MatchRules.GameType type, MatchRules.LevelRule levels, LocalIdentity me, String installKey,
                                  MojangTrust trust, PeerMux mux, InetSocketAddress peerAddress, InetSocketAddress relay,
                                  PeerConnection.Options options, Consumer<MatchReceipt> onReceipt) {
-        if (!me.uuid().equals(player.getUUID())) throw new IllegalArgumentException("identity is for another account");
         NetMatch m = new NetMatch(server, player.getUUID(), matchId, expectedPeer, type, levels, me, installKey, trust, onReceipt);
         m.conn = mux.connect(PeerMux.pairId(matchId.toString()), peerAddress, relay, options, m);
         return m;

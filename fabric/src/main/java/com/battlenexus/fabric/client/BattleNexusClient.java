@@ -96,7 +96,16 @@ public final class BattleNexusClient implements ClientModInitializer {
         net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents.DISCONNECT.register((h, mc) -> {
             TeamPickScreen.forget();
             NexusScreen.setPracticing("");
+            P2PClient.reset();
         });
+        ClientPlayNetworking.registerGlobalReceiver(NexusPayloads.P2PState.TYPE, (payload, ctx) ->
+                ctx.client().execute(() -> P2PClient.onState(payload.json())));
+        ClientPlayNetworking.registerGlobalReceiver(NexusPayloads.P2PSignRequest.TYPE, (payload, ctx) ->
+                ctx.client().execute(() -> P2PClient.onSignRequest(payload.requestId(), payload.data())));
+        ClientPlayNetworking.registerGlobalReceiver(NexusPayloads.PcPage.TYPE, (payload, ctx) ->
+                ctx.client().execute(() -> NexusScreen.setPcPage(payload.json())));
+        ClientPlayNetworking.registerGlobalReceiver(NexusPayloads.P2PReceipt.TYPE, (payload, ctx) ->
+                ctx.client().execute(() -> P2PClient.onReceipt(payload.json())));
 
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
             dispatcher.register(ClientCommandManager.literal("nexuslog").executes(ctx -> {
@@ -111,6 +120,7 @@ public final class BattleNexusClient implements ClientModInitializer {
             if (ClientPlayNetworking.canSend(NexusPayloads.ClientHello.TYPE)) {
                 ClientPlayNetworking.send(new NexusPayloads.ClientHello(String.join(",", com.battlenexus.fabric.compat.Integrations.localMods())));
             }
+            client.execute(P2PClient::joined);
         });
     }
 

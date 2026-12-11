@@ -58,6 +58,29 @@ public final class NexusNode implements AutoCloseable {
             t.setDaemon(true);
             return t;
         });
+        OPEN.add(this);
+    }
+
+    /** Every node open in this game (two players on one server each have their own). */
+    private static final java.util.Set<NexusNode> OPEN = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /**
+     * Where to send to reach {@code peer}: another node in this same game (two players on one server)
+     * is reached over loopback, since routers often won't loop packets back to their own public address.
+     */
+    public java.net.InetSocketAddress route(java.net.InetSocketAddress peer) {
+        if (peer == null) return null;
+        for (NexusNode n : OPEN) {
+            if (n != this && peer.equals(n.dht.externalAddress())) {
+                return new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), n.dht.localPort());
+            }
+        }
+        return peer;
+    }
+
+    /** A node of its own for a second player on the same server: it reads the DHT but doesn't serve or relay. */
+    public static NexusNode open() throws SocketException {
+        return new NexusNode(new DhtClient(new DatagramSocket(0), null, true, DhtClient.PUBLIC_BOOTSTRAP));
     }
 
     public NexusNode(DhtClient dht) {
@@ -119,6 +142,7 @@ public final class NexusNode implements AutoCloseable {
 
     @Override
     public void close() {
+        OPEN.remove(this);
         work.shutdownNow();
         mux.close();
         dht.close();

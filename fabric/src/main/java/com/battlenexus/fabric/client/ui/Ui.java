@@ -35,10 +35,123 @@ public final class Ui {
         g.fill(x, y + h - 1, x + w, y + h, ACCENT);
     }
 
+    /** A card from the mockup (nine-sliced). */
     public static void card(GuiGraphics g, int x, int y, int w, int h) {
-        g.fill(x, y, x + w, y + h, CARD_EDGE);
-        g.fill(x + 1, y + 1, x + w - 1, y + h - 1, CARD);
+        slice9(g, "card", x, y, w, h, 16, Math.max(3, Math.min(7, Math.min(w, h) / 6)));
     }
+
+    // ---- textures cut from the UI mockup (tools/ui/slice_mockup.py) ----
+
+    private static final java.util.Map<String, int[]> SIZES = loadSizes();
+
+    private static java.util.Map<String, int[]> loadSizes() {
+        java.util.Map<String, int[]> m = new java.util.HashMap<>();
+        try (var in = Ui.class.getResourceAsStream("/assets/battle_nexus/textures/gui/nexus/sizes.json")) {
+            if (in == null) return m;
+            var o = com.google.gson.JsonParser.parseString(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+            for (var e : o.entrySet()) {
+                var a = e.getValue().getAsJsonArray();
+                m.put(e.getKey(), new int[]{a.get(0).getAsInt(), a.get(1).getAsInt()});
+            }
+        } catch (Exception ignored) {
+        }
+        return m;
+    }
+
+    public static net.minecraft.resources.ResourceLocation tex(String name) {
+        return net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("battle_nexus", "textures/gui/nexus/" + name + ".png");
+    }
+
+    public static int[] size(String name) {
+        return SIZES.getOrDefault(name, new int[]{16, 16});
+    }
+
+    private static void begin() {
+        com.mojang.blaze3d.systems.RenderSystem.enableBlend();
+        com.mojang.blaze3d.systems.RenderSystem.defaultBlendFunc();
+    }
+
+    private static void end() {
+        com.mojang.blaze3d.systems.RenderSystem.disableBlend();
+    }
+
+    /** The whole texture stretched over the box. */
+    public static void sprite(GuiGraphics g, String name, int x, int y, int w, int h) {
+        if (w <= 0 || h <= 0) return;
+        int[] s = size(name);
+        begin();
+        g.blit(tex(name), x, y, w, h, 0, 0, s[0], s[1], s[0], s[1]);
+        end();
+    }
+
+    /** Tinted (multiplied) version of {@link #sprite}. */
+    public static void sprite(GuiGraphics g, String name, int x, int y, int w, int h, float r, float gr, float b) {
+        g.setColor(r, gr, b, 1f);
+        sprite(g, name, x, y, w, h);
+        g.setColor(1f, 1f, 1f, 1f);
+    }
+
+    /** Stretched sideways only between the end caps ({@code cap} texture pixels each), as buttons are. */
+    public static void slice3(GuiGraphics g, String name, int x, int y, int w, int h, int cap) {
+        if (w <= 0 || h <= 0) return;
+        int[] s = size(name);
+        int c = Math.min(w / 2, Math.max(1, Math.round(cap * h / (float) s[1])));
+        var id = tex(name);
+        begin();
+        g.blit(id, x, y, c, h, 0, 0, cap, s[1], s[0], s[1]);
+        g.blit(id, x + c, y, w - 2 * c, h, cap, 0, s[0] - 2 * cap, s[1], s[0], s[1]);
+        g.blit(id, x + w - c, y, c, h, s[0] - cap, 0, cap, s[1], s[0], s[1]);
+        end();
+    }
+
+    /** Corners kept, edges and middle stretched: {@code border} texture pixels drawn {@code b} GUI pixels wide. */
+    public static void slice9(GuiGraphics g, String name, int x, int y, int w, int h, int border, int b) {
+        if (w <= 0 || h <= 0) return;
+        int[] s = size(name);
+        var id = tex(name);
+        int mw = s[0] - 2 * border, mh = s[1] - 2 * border;
+        begin();
+        g.blit(id, x, y, b, b, 0, 0, border, border, s[0], s[1]);
+        g.blit(id, x + b, y, w - 2 * b, b, border, 0, mw, border, s[0], s[1]);
+        g.blit(id, x + w - b, y, b, b, s[0] - border, 0, border, border, s[0], s[1]);
+        g.blit(id, x, y + b, b, h - 2 * b, 0, border, border, mh, s[0], s[1]);
+        g.blit(id, x + b, y + b, w - 2 * b, h - 2 * b, border, border, mw, mh, s[0], s[1]);
+        g.blit(id, x + w - b, y + b, b, h - 2 * b, s[0] - border, border, border, mh, s[0], s[1]);
+        g.blit(id, x, y + h - b, b, b, 0, s[1] - border, border, border, s[0], s[1]);
+        g.blit(id, x + b, y + h - b, w - 2 * b, b, border, s[1] - border, mw, border, s[0], s[1]);
+        g.blit(id, x + w - b, y + h - b, b, b, s[0] - border, s[1] - border, border, border, s[0], s[1]);
+        end();
+    }
+
+    /** Text at a scale, drawn with the mockup's soft shadow. */
+    public static void text(GuiGraphics g, Font font, String s, int x, int y, int color, float scale, boolean shadow) {
+        g.pose().pushPose();
+        g.pose().translate(x, y, 0);
+        g.pose().scale(scale, scale, 1f);
+        g.drawString(font, s, 0, 0, color, shadow);
+        g.pose().popPose();
+    }
+
+    /** The button texture from the mockup closest to a colour (buttons keep their colour, get the mockup's look). */
+    static String skinFor(int argb) {
+        String[][] skins = {
+                {"button_teal", "1F7A86"}, {"button_green", "3F9A45"}, {"button_red", "A9302F"}, {"button_purple", "6443A9"},
+                {"pill_blue", "2B85B8"}, {"pill_orange", "D9772A"}, {"pill_magenta", "B3285A"}, {"pill_green", "3F9A45"}};
+        int r = (argb >> 16) & 0xFF, gr = (argb >> 8) & 0xFF, b = argb & 0xFF;
+        String best = null;
+        int bestD = Integer.MAX_VALUE;
+        for (String[] s : skins) {
+            int c = Integer.parseInt(s[1], 16);
+            int d = sq(((c >> 16) & 0xFF) - r) + sq(((c >> 8) & 0xFF) - gr) + sq((c & 0xFF) - b);
+            if (d < bestD) {
+                bestD = d;
+                best = s[0];
+            }
+        }
+        return bestD < 9000 ? best : null;
+    }
+
+    private static int sq(int v) { return v * v; }
 
     public static void cardTitle(GuiGraphics g, Font font, String title, int x, int y) {
         g.drawString(font, title.toUpperCase(), x, y, ACCENT, false);
@@ -115,12 +228,17 @@ public final class Ui {
         return mx >= x && my >= y && mx < x + w && my < y + h;
     }
 
-    /** A flat button in the Battle Nexus colours. */
+    /** A button drawn with a texture from the mockup (or the closest one to its colour). */
     public static class FlatButton extends AbstractButton {
         private final Runnable action;
         private int color;
         private boolean selected;
         private Integer idle;
+        private String skin, skinOn, icon;
+        private int cap = 12;
+        private boolean bakedLabel;
+        private float labelScale = 1f;
+        private float tint = 1f;
 
         public FlatButton(int x, int y, int w, int h, String label, int color, Runnable action) {
             super(x, y, w, h, Component.literal(label));
@@ -144,6 +262,39 @@ public final class Ui {
             return this;
         }
 
+        /** Draw this texture (end caps of {@code cap} texture pixels). */
+        public FlatButton skin(String texture, int cap) {
+            this.skin = texture;
+            this.cap = cap;
+            return this;
+        }
+
+        /** Textures with the label already in them (the tabs): off and on. */
+        public FlatButton baked(String off, String on) {
+            this.skin = off;
+            this.skinOn = on;
+            this.bakedLabel = true;
+            this.cap = 14;
+            return this;
+        }
+
+        public FlatButton labelScale(float s) {
+            this.labelScale = s;
+            return this;
+        }
+
+        /** A white icon from the mockup after the label (the cycle arrow). */
+        public FlatButton icon(String texture) {
+            this.icon = texture;
+            return this;
+        }
+
+        /** Darker (a "stop" look on the same texture). */
+        public FlatButton tint(float t) {
+            this.tint = t;
+            return this;
+        }
+
         @Override
         public void onPress() {
             action.run();
@@ -152,6 +303,32 @@ public final class Ui {
         @Override
         protected void renderWidget(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
             int x = getX(), y = getY(), w = getWidth(), h = getHeight();
+            String tex = skin != null ? (selected && skinOn != null ? skinOn : skin) : skinFor(idle != null ? idle : color);
+            if (tex != null) {
+                float k = !active ? 0.45f : tint;
+                g.setColor(k, k, k, 1f);
+                slice3(g, tex, x, y, w, h, cap);
+                g.setColor(1f, 1f, 1f, 1f);
+                if (active && isHoveredOrFocused()) g.fill(x + 1, y + 1, x + w - 1, y + h - 1, 0x22FFFFFF);
+                if (selected && skinOn == null) {
+                    g.fill(x, y, x + w, y + 1, 0xFFFFFFFF);
+                    g.fill(x, y + h - 1, x + w, y + h, 0xFFFFFFFF);
+                    g.fill(x, y, x + 1, y + h, 0xFFFFFFFF);
+                    g.fill(x + w - 1, y, x + w, y + h, 0xFFFFFFFF);
+                }
+                if (bakedLabel) return;
+                Font font = Minecraft.getInstance().font;
+                String label = getMessage().getString();
+                int iconW = icon == null ? 0 : Math.round(9 * labelScale);
+                int gap = icon == null ? 0 : Math.round(4 * labelScale);
+                label = Ui.clip(font, label, (int) ((w - 6 - iconW - gap) / labelScale));
+                int tw = Math.round(font.width(label) * labelScale) + gap + iconW;
+                int tx = x + (w - tw) / 2, ty = y + Math.round((h - 8 * labelScale) / 2f);
+                int tc = active ? 0xFFFFFFFF : 0xFFB8BEC6;
+                text(g, font, label, tx, ty, tc, labelScale, true);
+                if (icon != null) sprite(g, icon, tx + tw - iconW, ty - Math.round(0.5f * labelScale), iconW, iconW);
+                return;
+            }
             int base = !active ? 0xFF2A323C : selected ? color : idle != null ? idle : darken(color, 0.55f);
             if (active && isHoveredOrFocused()) base = selected || idle != null ? brighten(base) : darken(color, 0.75f);
             g.fill(x, y, x + w, y + h, 0xFF0B1016);
