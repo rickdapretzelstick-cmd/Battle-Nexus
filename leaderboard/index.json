@@ -1,5 +1,12 @@
 {
-  "updated": "2026-12-10T22:44:48.092619944Z",
-  "receipts": 0,
-  "formats": []
+  "updated": "2026-12-11T12:06:51.977274059Z",
+  "receipts": 3,
+  "formats": [
+    {
+      "format": "SINGLES/LEVEL_50",
+      "file": "SINGLES_LEVEL_50.json",
+      "players": 2,
+      "matches": 3
+    }
+  ]
 }
