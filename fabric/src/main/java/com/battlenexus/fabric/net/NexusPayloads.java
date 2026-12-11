@@ -281,6 +281,22 @@ public final class NexusPayloads {
     }
 
     /** Server → client: one page ({page, pages, title, slots:[{slot, species, aspects, name, level, shiny, registered}]}). */
+    /** Team tab edits: {"op":"get"}, {"op":"set","team":i,"keys":[...]}, {"op":"use","team":i}. */
+    public record TeamEdit(String json) implements CustomPacketPayload {
+        public static final Type<TeamEdit> TYPE = new Type<>(id("team_edit"));
+        public static final StreamCodec<ByteBuf, TeamEdit> CODEC =
+                StreamCodec.composite(ByteBufCodecs.stringUtf8(8192), TeamEdit::json, TeamEdit::new);
+        @Override public Type<TeamEdit> type() { return TYPE; }
+    }
+
+    /** The player's teams: {"active":i,"teams":[[keys]...]}. */
+    public record TeamState(String json) implements CustomPacketPayload {
+        public static final Type<TeamState> TYPE = new Type<>(id("team_state"));
+        public static final StreamCodec<ByteBuf, TeamState> CODEC =
+                StreamCodec.composite(ByteBufCodecs.stringUtf8(MAX_S2C_JSON), TeamState::json, TeamState::new);
+        @Override public Type<TeamState> type() { return TYPE; }
+    }
+
     public record PcPage(String json) implements CustomPacketPayload {
         public static final Type<PcPage> TYPE = new Type<>(id("pc_page"));
         public static final StreamCodec<ByteBuf, PcPage> CODEC =
@@ -300,6 +316,8 @@ public final class NexusPayloads {
     public static void register() {
         PayloadTypeRegistry.playC2S().register(RequestPcPage.TYPE, RequestPcPage.CODEC);
         PayloadTypeRegistry.playS2C().register(PcPage.TYPE, PcPage.CODEC);
+        PayloadTypeRegistry.playC2S().register(TeamEdit.TYPE, TeamEdit.CODEC);
+        PayloadTypeRegistry.playS2C().register(TeamState.TYPE, TeamState.CODEC);
         PayloadTypeRegistry.playC2S().register(RegisterPc.TYPE, RegisterPc.CODEC);
         PayloadTypeRegistry.playC2S().register(P2PHello.TYPE, P2PHello.CODEC);
         PayloadTypeRegistry.playC2S().register(P2PAction.TYPE, P2PAction.CODEC);

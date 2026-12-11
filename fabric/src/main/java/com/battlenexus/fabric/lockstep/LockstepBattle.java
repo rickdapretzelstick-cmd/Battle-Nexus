@@ -352,7 +352,9 @@ public final class LockstepBattle implements LockstepPeer.Listener {
         npc.setLeashable(false);
         npc.setYHeadRot(yaw);
         npc.setCustomName(Component.literal(name));
-        return level.addFreshEntity(npc) ? npc : null;
+        if (!level.addFreshEntity(npc)) return null;
+        OpponentSkins.apply(level.getServer(), npc, name);
+        return npc;
     }
 
     // ---- read-only views (screens, tests) ----

@@ -16,6 +16,7 @@ public final class BrokerSet implements MessageBus, AutoCloseable {
      */
     public static final List<String> PUBLIC = List.of(
             "wss://broker.emqx.io:8084/mqtt",
+            "wss://broker-cn.emqx.io:8084/mqtt",
             "wss://mqtt-dashboard.com:8884/mqtt",
             "ws://broker.hivemq.com:8000/mqtt");
 

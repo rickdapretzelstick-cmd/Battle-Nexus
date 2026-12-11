@@ -1,5 +1,7 @@
 package com.battlenexus.fabric.menu;
 
+import com.battlenexus.fabric.registration.TeamBook;
+
 import com.battlenexus.core.json.NexusJson;
 import com.battlenexus.core.model.Registration;
 import com.battlenexus.fabric.NexusServices;
@@ -46,6 +48,8 @@ public final class NexusUi {
                     boolean removed = NexusServices.registration().unregister(ctx.player().getUUID(), payload.key());
                     notice(ctx.player(), removed ? "Registration removed." : "That registration was not found.", !removed);
                 }));
+        ServerPlayNetworking.registerGlobalReceiver(NexusPayloads.TeamEdit.TYPE, (payload, ctx) ->
+                ctx.server().execute(() -> editTeams(ctx.player(), payload.json())));
         ServerPlayNetworking.registerGlobalReceiver(NexusPayloads.RequestPcPage.TYPE, (payload, ctx) ->
                 ctx.server().execute(() -> sendPage(ctx.player(), payload.page())));
         ServerPlayNetworking.registerGlobalReceiver(NexusPayloads.RegisterPc.TYPE, (payload, ctx) ->
@@ -55,6 +59,41 @@ public final class NexusUi {
                     else register(ctx.player(), pk);
                     sendPage(ctx.player(), payload.page());
                 }));
+    }
+
+    // ---- premade teams (Team tab) ----
+
+    /** Applies a Team tab edit and sends the teams back. Only the player's own registrations can go in. */
+    public static void editTeams(ServerPlayer p, String json) {
+        UUID me = p.getUUID();
+        var keys = new java.util.HashSet<String>();
+        for (Registration r : NexusServices.registration().registrations(me)) keys.add(r.key());
+        try {
+            JsonObject o = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+            String op = o.has("op") ? o.get("op").getAsString() : "get";
+            int team = o.has("team") ? o.get("team").getAsInt() : 0;
+            if (team < 0 || team >= TeamBook.TEAMS) throw new IllegalArgumentException("no such team");
+            switch (op) {
+                case "set" -> {
+                    java.util.List<String> want = new java.util.ArrayList<>();
+                    for (var k : o.getAsJsonArray("keys")) if (keys.contains(k.getAsString())) want.add(k.getAsString());
+                    TeamBook.setTeam(me, team, want);
+                }
+                case "use" -> {
+                    TeamBook.setActive(me, team);
+                    notice(p, "Team " + (team + 1) + " is now your battle team.", false);
+                }
+                default -> { }
+            }
+        } catch (RuntimeException e) {
+            notice(p, "Couldn't change the team: " + e.getMessage(), true);
+        }
+        sendTeams(p, keys);
+    }
+
+    private static void sendTeams(ServerPlayer p, java.util.Set<String> keys) {
+        if (!ServerPlayNetworking.canSend(p, NexusPayloads.TeamState.TYPE)) return;
+        ServerPlayNetworking.send(p, new NexusPayloads.TeamState(TeamBook.toJson(TeamBook.pruned(p.getUUID(), keys)).toString()));
     }
 
     // ---- the party and PC boxes, page by page (0 = party, 1… = boxes) ----

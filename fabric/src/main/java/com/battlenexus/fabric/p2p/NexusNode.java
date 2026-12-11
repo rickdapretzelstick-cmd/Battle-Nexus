@@ -53,6 +53,15 @@ public final class NexusNode implements AutoCloseable {
     private final PeerMux brokerMux;
     /** The message brokers, or null when connections go straight over UDP. */
     public final MessageBus bus;
+    private final java.net.InetSocketAddress sessionName;
+
+    /**
+     * How other games name this one in the queue, notes and invites. Over brokers an address only names a
+     * game (packets go by topic), so it is a random one for this session, in a range never used on the
+     * internet: no waiting for the DHT to tell us our public address (networks that block the DHT never
+     * would), and no IP address in queue messages. Without brokers, the public address from the DHT.
+     */
+    public java.net.InetSocketAddress identity() { return bus != null ? sessionName : dht.identity(); }
 
     /** True when matches and invites travel over message brokers (works through any router). */
     public boolean viaBrokers() { return brokerMux != null; }
@@ -82,6 +91,13 @@ public final class NexusNode implements AutoCloseable {
         this.dht = dht;
         this.mux = new PeerMux(wrap.apply(dht.datagrams()));
         this.bus = bus;
+        java.security.SecureRandom rnd = new java.security.SecureRandom();
+        byte[] ip = {(byte) 240, (byte) rnd.nextInt(256), (byte) rnd.nextInt(256), (byte) (1 + rnd.nextInt(254))};
+        try {
+            this.sessionName = new java.net.InetSocketAddress(java.net.InetAddress.getByAddress(ip), 1024 + rnd.nextInt(64511));
+        } catch (java.net.UnknownHostException e) {
+            throw new IllegalStateException(e);
+        }
         if (bus != null) {
             brokerIo = new BrokerDatagrams(bus);
             brokerMux = new PeerMux(brokerIo);

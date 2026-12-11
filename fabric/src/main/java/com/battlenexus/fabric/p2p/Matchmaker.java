@@ -104,34 +104,70 @@ public final class Matchmaker {
 
     /** Tests: DHT queue entries to act as if this game never saw (to check pairing works one-sided). */
     public volatile java.util.function.Predicate<InetSocketAddress> ignorePeers = a -> false;
+    /** Tests: keeps a test's broker topics apart from real players' (same format, same mod version). */
+    public volatile String topicSalt = "";
+    /** Tests: when the last search started and when a partner's battle began (ms). */
+    public volatile long searchStartedAt, pairedAt;
 
-    // The DHT is slow and uneven: one game often sees the other in the queue several seconds before the
-    // reverse, so each side would try alone and give up. Whoever picks a partner also sends them a note
-    // over the brokers ("I'm connecting to you"), and a game that gets one answers at once.
+    // Over the brokers the queue is fast and the same for everyone: each searching game says "I'm here"
+    // on its format's queue topic every two seconds, so all of them see each other within seconds (the DHT
+    // can take half a minute and shows one player to the other long before the reverse). Whoever picks a
+    // partner also sends them a note ("I'm connecting to you"), every two seconds while connecting, and a
+    // game that gets one answers at once even if it hasn't seen the sender yet. The DHT still runs in the
+    // background, for games without brokers.
     private record Nudge(InetSocketAddress from, long window, long at) { }
     private final java.util.concurrent.ConcurrentLinkedQueue<Nudge> nudges = new java.util.concurrent.ConcurrentLinkedQueue<>();
-    private final java.util.function.Consumer<byte[]> onNudge = this::received;
-    private String listening;
-    private static final long NUDGE_MAX_AGE_MS = 15_000;
+    private final Map<InetSocketAddress, Long> present = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<InetSocketAddress, Long> presentWindow = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.function.Consumer<byte[]> onNudge = b -> { Nudge n = parse(b); if (n != null) nudges.add(n); };
+    private final java.util.function.Consumer<byte[]> onPresence = b -> {
+        Nudge n = parse(b);
+        if (n == null) return;
+        present.put(n.from(), n.at());
+        presentWindow.put(n.from(), n.window());
+    };
+    private String listening, queueListening;
+    private volatile List<InetSocketAddress> dhtPeers = List.of();
+    private volatile CompletableFuture<Void> dhtRound;
+    private long lastPresence;
+    private static final long NUDGE_MAX_AGE_MS = 15_000, PRESENT_MS = 7_000, PRESENCE_EVERY_MS = 2_000, NOTE_EVERY_MS = 2_000;
+    private static final java.util.concurrent.ExecutorService DHT_POOL = java.util.concurrent.Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "battle-nexus-queue-dht");
+        t.setDaemon(true);
+        return t;
+    });
 
-    static String nudgeTopic(String format, InetSocketAddress who) {
-        return "battle-nexus/v1/q/" + HexFormat.of().formatHex(Rendezvous.sha1(format + "|" + LockstepService.fingerprint() + "|" + who)).substring(0, 24);
+    private String topic(String kind, String extra) {
+        return "battle-nexus/v1/" + kind + "/" + HexFormat.of().formatHex(Rendezvous.sha1(topicSalt + "|" + format + "|"
+                + LockstepService.fingerprint() + "|" + extra)).substring(0, 24);
     }
 
-    private void received(byte[] payload) {
+    private static Nudge parse(byte[] payload) {
         try {
             com.google.gson.JsonObject o = com.google.gson.JsonParser.parseString(new String(payload, StandardCharsets.UTF_8)).getAsJsonObject();
             InetSocketAddress from = new InetSocketAddress(java.net.InetAddress.getByName(o.get("ip").getAsString()), o.get("port").getAsInt());
-            nudges.add(new Nudge(from, o.get("window").getAsLong(), System.currentTimeMillis()));
+            return new Nudge(from, o.get("window").getAsLong(), System.currentTimeMillis());
         } catch (Exception e) {
-            // Not one of ours.
+            return null; // not one of ours
         }
     }
 
-    /** Listens for notes addressed to how the DHT sees us (that can change while searching). */
+    private static byte[] note(InetSocketAddress self, long window) {
+        com.google.gson.JsonObject o = new com.google.gson.JsonObject();
+        o.addProperty("ip", self.getAddress().getHostAddress());
+        o.addProperty("port", self.getPort());
+        o.addProperty("window", window);
+        return o.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** Listens on the queue, and for notes addressed to how the DHT sees us (that can change while searching). */
     private void listen(InetSocketAddress self) {
         if (node.bus == null) return;
-        String t = nudgeTopic(format, self);
+        if (queueListening == null) {
+            queueListening = topic("queue", "");
+            node.bus.subscribe(queueListening, onPresence);
+        }
+        String t = topic("note", self.toString());
         if (t.equals(listening)) return;
         if (listening != null) node.bus.unsubscribe(listening, onNudge);
         listening = t;
@@ -140,34 +176,78 @@ public final class Matchmaker {
 
     private void stopListening() {
         if (node.bus != null && listening != null) node.bus.unsubscribe(listening, onNudge);
-        listening = null;
+        if (node.bus != null && queueListening != null) node.bus.unsubscribe(queueListening, onPresence);
+        listening = queueListening = null;
         nudges.clear();
+        present.clear();
+        presentWindow.clear();
+    }
+
+    /** "I'm here" on the queue, at most every two seconds. */
+    private void here(InetSocketAddress self, long window) {
+        if (node.bus == null || System.currentTimeMillis() - lastPresence < PRESENCE_EVERY_MS) return;
+        lastPresence = System.currentTimeMillis();
+        node.bus.publish(topic("queue", ""), note(self, window));
     }
 
     private void nudge(InetSocketAddress partner, InetSocketAddress self, long window) {
-        if (node.bus == null) return;
-        com.google.gson.JsonObject o = new com.google.gson.JsonObject();
-        o.addProperty("ip", self.getAddress().getHostAddress());
-        o.addProperty("port", self.getPort());
-        o.addProperty("window", window);
-        node.bus.publish(nudgeTopic(format, partner), o.toString().getBytes(StandardCharsets.UTF_8));
+        if (node.bus != null) node.bus.publish(topic("note", partner.toString()), note(self, window));
     }
 
-    /** The newest usable note, or null. */
+    /**
+     * The newest usable note, or null. A note from someone we just failed with is dropped, but one sent
+     * after that (they are trying now) is answered.
+     */
     private Nudge takeNudge(InetSocketAddress self, long window, Map<InetSocketAddress, Long> skip) {
         Nudge best = null;
         for (Nudge n; (n = nudges.poll()) != null; ) {
-            if (System.currentTimeMillis() - n.at() > NUDGE_MAX_AGE_MS || Math.abs(n.window() - window) > 1
-                    || n.from().equals(self) || skip.containsKey(n.from())) continue;
+            if (System.currentTimeMillis() - n.at() > NUDGE_MAX_AGE_MS || Math.abs(n.window() - window) > 1 || n.from().equals(self)) continue;
+            Long until = skip.get(n.from());
+            if (until != null && n.at() < until - skipMs() + 1500) continue;
             best = n;
         }
+        if (best != null) skip.remove(best.from());
         return best;
     }
 
-    /** Sleeps, waking early when a note arrives. */
-    private void nap(long ms) throws InterruptedException {
+    private long skipMs() { return node.bus != null ? Math.min(settings.skipMs(), 8_000) : settings.skipMs(); }
+    private long roundMs() { return node.bus != null ? Math.min(settings.roundMs(), 1_000) : settings.roundMs(); }
+
+    /** Sleeps, saying "I'm here" meanwhile and waking early when a note arrives. */
+    private void nap(long ms, InetSocketAddress self, long window) throws InterruptedException {
         long end = System.currentTimeMillis() + ms;
-        while (System.currentTimeMillis() < end && nudges.isEmpty() && !stopRequested) Thread.sleep(25);
+        while (System.currentTimeMillis() < end && nudges.isEmpty() && !stopRequested) {
+            if (self != null) here(self, window);
+            Thread.sleep(25);
+        }
+    }
+
+    /**
+     * Everyone searching right now. With brokers up, only games that said "I'm here" in the last few
+     * seconds: DHT queue entries outlive the search that made them by many minutes (a player who stopped,
+     * or this game's own last session under another port), and trying those meant 20 s connecting to nobody.
+     * The DHT list is only used when no broker can be reached.
+     */
+    private List<InetSocketAddress> searching(DhtClient dht, byte[] key) {
+        if (node.bus == null) return new ArrayList<>(dht.getPeers(key, settings.lookup()).peers());
+        long now = System.currentTimeMillis();
+        present.entrySet().removeIf(e -> now - e.getValue() > PRESENT_MS);
+        if (node.bus.connected()) return new ArrayList<>(present.keySet());
+        return new ArrayList<>(dhtPeers);
+    }
+
+    /** Over brokers the DHT announce and lookup run beside the loop, so they never slow a round. */
+    private void dhtInBackground(DhtClient dht, byte[] key) {
+        CompletableFuture<Void> r = dhtRound;
+        if (r != null && !r.isDone()) return;
+        dhtRound = CompletableFuture.runAsync(() -> {
+            try {
+                dht.announce(key, settings.lookup());
+                dhtPeers = new ArrayList<>(dht.getPeers(key, settings.lookup()).peers());
+            } catch (RuntimeException e) {
+                BattleNexusMod.LOG.debug("[Battle Nexus] queue DHT round failed: {}", e.toString());
+            }
+        }, DHT_POOL);
     }
     public NetMatch match() { return match; }
     public MatchReceipt lastReceipt() { return lastReceipt; }
@@ -186,7 +266,7 @@ public final class Matchmaker {
     public synchronized String search(ServerPlayer player, MatchRules.GameType type, MatchRules.LevelRule levels) {
         if (!player.getUUID().equals(playerId)) return "That's not this player.";
         if (state == State.SEARCHING || state == State.PLAYING) return "Already " + (state == State.PLAYING ? "playing." : "searching.");
-        String problem = LockstepService.problem(player, type);
+        String problem = LockstepService.problem(player, type, true);
         if (problem != null) return problem;
         stopRequested = false;
         published = false;
@@ -225,25 +305,29 @@ public final class Matchmaker {
     private void loop(MatchRules.GameType type, MatchRules.LevelRule levels) throws InterruptedException {
         DhtClient dht = node.dht;
         Map<InetSocketAddress, Long> skip = new HashMap<>();
+        searchStartedAt = System.currentTimeMillis();
+        pairedAt = 0;
         while (!stopRequested) {
             long now = System.currentTimeMillis();
             long window = Rendezvous.window(now);
             byte[] key = Rendezvous.queueKey(format, LockstepService.fingerprint(), window);
-            dht.announce(key, settings.lookup());
-            InetSocketAddress self = dht.identity();
+            if (node.bus == null) dht.announce(key, settings.lookup());
+            else dhtInBackground(dht, key);
+            InetSocketAddress self = node.identity();
             if (self == null) {
                 status = "Finding your public address…";
-                Thread.sleep(settings.roundMs());
+                nap(node.bus == null ? settings.roundMs() : 250, null, window);
                 continue;
             }
             listen(self);
+            here(self, window);
             skip.values().removeIf(until -> until < System.currentTimeMillis());
             long pairWindow = window;
-            InetSocketAddress partner;
+            InetSocketAddress partner = null;
             Nudge asked = takeNudge(self, window, skip);
             if (asked == null) {
                 List<InetSocketAddress> others = new ArrayList<>();
-                for (InetSocketAddress a : dht.getPeers(key, settings.lookup()).peers()) {
+                for (InetSocketAddress a : searching(dht, key)) {
                     if (!dht.isSelf(a) && !a.equals(self) && !skip.containsKey(a) && !ignorePeers.test(a)) others.add(a);
                 }
                 if (stopRequested) break;
@@ -252,16 +336,15 @@ public final class Matchmaker {
                     partner = pick(self, others, window);
                     if (partner == null) {
                         status = others.isEmpty() ? "Looking for players…" : "Waiting for a free player…";
-                        nap(settings.roundMs());
+                        nap(roundMs(), self, window);
                         continue;
                     }
-                    nudge(partner, self, window);
+                    // PC clocks can disagree across a window boundary: both sides take the earlier window.
+                    Long theirs = presentWindow.get(partner);
+                    if (theirs != null && Math.abs(theirs - window) <= 1) pairWindow = Math.min(window, theirs);
                     status = "Found someone, connecting…";
-                } else {
-                    partner = null;
+                    BattleNexusMod.LOG.info("[Battle Nexus] found a player in the queue; connecting");
                 }
-            } else {
-                partner = null;
             }
             if (asked != null) {
                 partner = asked.from();
@@ -269,6 +352,7 @@ public final class Matchmaker {
                 status = "Someone found you, connecting…";
                 BattleNexusMod.LOG.info("[Battle Nexus] a player in the queue asked to connect; answering");
             }
+            nudge(partner, self, pairWindow);
             UUID matchId = matchId(self, partner, pairWindow);
             final InetSocketAddress target = partner;
             // A volunteer relay, in case our routers won't let us reach each other directly. Both sides
@@ -277,7 +361,7 @@ public final class Matchmaker {
             NetMatch m = onServer(() -> {
                 ServerPlayer p = server.getPlayerList().getPlayer(playerId);
                 if (p == null || stopRequested) return null;
-                if (LockstepService.problem(p, type) != null) return null;
+                if (LockstepService.problem(p, type, true) != null) return null;
                 return NetMatch.start(server, p, matchId, null, type, levels, me, installB64, trust, node.matchMux(), node.addressFor(target), relay,
                         settings.options(), r -> { });
             });
@@ -286,14 +370,23 @@ public final class Matchmaker {
                 return;
             }
             match = m;
-            while (m.stage() == NetMatch.Stage.CONNECTING || m.stage() == NetMatch.Stage.ACCOUNTS) Thread.sleep(50);
+            long nextNote = System.currentTimeMillis() + NOTE_EVERY_MS;
+            while (m.stage() == NetMatch.Stage.CONNECTING || m.stage() == NetMatch.Stage.ACCOUNTS) {
+                if (m.stage() == NetMatch.Stage.CONNECTING && System.currentTimeMillis() >= nextNote) {
+                    nudge(target, self, pairWindow);
+                    nextNote += NOTE_EVERY_MS;
+                }
+                Thread.sleep(50);
+            }
             if (m.stage() == NetMatch.Stage.FAILED && m.peer() == null) {
                 // Gone, busy with someone else, unreachable, or an account that couldn't be proven: next round.
                 if (stopRequested) break;
-                skip.put(partner, System.currentTimeMillis() + settings.skipMs());
+                BattleNexusMod.LOG.info("[Battle Nexus] couldn't pair: {}", m.failure());
+                skip.put(partner, System.currentTimeMillis() + skipMs());
                 status = "Couldn't connect to them. Still looking…";
                 continue;
             }
+            pairedAt = System.currentTimeMillis();
 
             state = State.PLAYING;
             String opponent = m.peer() == null ? "?" : m.peer().name();

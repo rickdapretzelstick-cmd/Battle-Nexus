@@ -325,7 +325,38 @@ public final class LockstepGameTests implements FabricGameTest {
     private static void giveTeam(ServerPlayer p, List<Pokemon> team) {
         var party = com.cobblemon.mod.common.util.PlayerExtensionsKt.party(p);
         party.clearParty();
-        for (Pokemon mon : team) check(party.add(mon), "party add failed");
+        List<String> keys = new java.util.ArrayList<>();
+        for (Pokemon mon : team) {
+            // Caught by this player: the capture is in its provenance, as the tracker writes it in play.
+            com.battlenexus.fabric.provenance.ProvenanceStore.write(mon, com.battlenexus.core.provenance.ProvenanceChain.empty().append(
+                    com.battlenexus.core.provenance.ProvenanceEntry.Type.ACQUIRE, com.battlenexus.core.provenance.AcquisitionMethod.CAPTURE,
+                    mon.getUuid(), p.getUUID(), "sp:test", 1, mon.getSpecies().getResourceIdentifier().toString(), mon.getLevel(),
+                    "ball=cobblemon:poke_ball"));
+            check(party.add(mon), "party add failed");
+        }
+        // Registered and made the battle team, as a player does in the Team tab: online battles use only that.
+        // A mock player has no game of its own to keep registrations in: they're registered into a scratch
+        // store and handed to the roster as that player's, as the other registration tests do.
+        var regs = new java.util.ArrayList<com.battlenexus.core.model.Registration>();
+        for (Pokemon mon : team) regs.add(registerFor(p, mon));
+        for (var r : regs) keys.add(r.key());
+        com.battlenexus.fabric.NexusServices.roster().injectRemote(p.getUUID(), regs);
+        com.battlenexus.fabric.registration.TeamBook.setTeam(p.getUUID(), 0, keys);
+        com.battlenexus.fabric.registration.TeamBook.setActive(p.getUUID(), 0);
+    }
+
+    /** Registers {@code mon} for {@code p} into a scratch store; null when refused (with the reason thrown). */
+    private static com.battlenexus.core.model.Registration registerFor(ServerPlayer p, Pokemon mon) {
+        try {
+            var service = new com.battlenexus.fabric.registration.RegistrationService(
+                    new com.battlenexus.fabric.backend.LocalFileBackend(java.nio.file.Files.createTempDirectory("bn-lockstep-test")),
+                    new com.battlenexus.fabric.cobblemon.CobblemonSpeciesData());
+            var res = service.register(p.server, p.getUUID(), mon);
+            if (res instanceof com.battlenexus.fabric.registration.RegistrationService.Accepted ok) return ok.registration();
+            throw new AssertionError("registration refused: " + res);
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
     }
 
     /** Plays the local player's side, as their client would: same scripted choices as phase 0. */
@@ -711,7 +742,7 @@ public final class LockstepGameTests implements FabricGameTest {
 
         helper.succeedWhen(() -> {
             check(s.error == null, s.error);
-            check(s.finished, "still " + s.step + (s.ma != null ? " (A " + s.ma.stage() + ", B " + s.mb.stage() + ")" : ""));
+            check(s.finished, "still " + s.step + (s.ma != null ? " (A " + s.ma.stage() + ", B " + s.mb.stage() + ")" : "") + diag(a) + diag(b));
             var r = s.ra;
             check(r.problem(mojang.trust()) == null, "the receipt does not verify: " + r.problem(mojang.trust()));
             check(r.toJson().equals(s.rb.toJson()), "the players hold different receipts");
@@ -773,6 +804,41 @@ public final class LockstepGameTests implements FabricGameTest {
 
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200000)
     public void friendsSeeEachOtherOnlineInviteAcceptAndBattle(GameTestHelper helper) {
+        friendsScenario(helper, 0);
+    }
+
+    /** The default in real games: online status and invites are live messages on the brokers. */
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200000)
+    public void friendsOverMessageBrokersInviteAcceptBattleAndGoOffline(GameTestHelper helper) {
+        friendsScenario(helper, 1);
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200000)
+    public void friendsOverTheRealPublicBrokers(GameTestHelper helper) {
+        if (!REAL_BROKERS) {
+            com.battlenexus.fabric.BattleNexusMod.LOG.info("[Battle Nexus] SKIPPED real-broker friends test (run with -PrealBrokers=true)");
+            helper.succeed();
+            return;
+        }
+        friendsScenario(helper, 2);
+    }
+
+    /** Both press Invite at the same moment: one invite stands, the other player sees it and accepts. */
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200000)
+    public void friendsWhoInviteEachOtherAtOnceStillGetABattle(GameTestHelper helper) {
+        friendsScenario(helper, 1, true);
+    }
+
+    private void friendsScenario(GameTestHelper helper, int via) {
+        friendsScenario(helper, via, false);
+    }
+
+    /** @param via 0 straight over UDP, 1 in-memory brokers, 2 the real public brokers */
+    private void friendsScenario(GameTestHelper helper, int via, boolean crossed) {
+        var testBus = via == 1 ? new TestBrokers() : null;
+        String salt = java.util.UUID.randomUUID().toString();
+        var inviteAt = new long[2];
+        var acceptor = new int[1];
         var server = helper.getLevel().getServer();
         var lo = java.net.InetAddress.getLoopbackAddress();
         ServerPlayer a = helper.makeMockServerPlayerInLevel();
@@ -804,12 +870,23 @@ public final class LockstepGameTests implements FabricGameTest {
                 ServerPlayer[] players = {a, b, c};
                 for (int i = 0; i < 3; i++) {
                     var dht = new com.battlenexus.core.dht.DhtClient(new java.net.DatagramSocket(new java.net.InetSocketAddress(lo, 0)), null, true, seed);
-                    var node = new com.battlenexus.fabric.p2p.NexusNode(dht);
+                    com.battlenexus.core.net.MessageBus bus = testBus;
+                    if (via == 2) {
+                        var real = new com.battlenexus.core.net.BrokerSet(com.battlenexus.core.net.BrokerSet.PUBLIC);
+                        cleanup.add(real);
+                        long until = System.currentTimeMillis() + 15_000;
+                        while (!real.connected() && System.currentTimeMillis() < until) Thread.sleep(100);
+                        check(real.connected(), "couldn't reach any public broker");
+                        bus = real;
+                    }
+                    var node = via == 0 ? new com.battlenexus.fabric.p2p.NexusNode(dht)
+                            : new com.battlenexus.fabric.p2p.NexusNode(dht, java.util.function.UnaryOperator.identity(), null, bus);
                     cleanup.add(node);
                     var who = mojang.identity(players[i]);
                     final int me = i;
                     ff[i] = new com.battlenexus.fabric.p2p.Friends(server, node, who, players[i].getUUID(), com.battlenexus.core.crypto.Ed25519.generate(),
                             mojang.trust(), List.of(), list -> { if (me == 0) saved.set(list); }, settings);
+                    ff[i].topicSalt = salt;
                 }
                 s.step = "adding each other";
                 check(ff[0].add(b.getUUID(), b.getGameProfile().getName()) == null, "A could not add B");
@@ -827,11 +904,32 @@ public final class LockstepGameTests implements FabricGameTest {
                 check(ff[2].invite(a.getUUID(), com.battlenexus.core.match.MatchRules.GameType.SINGLES,
                         com.battlenexus.core.match.MatchRules.LevelRule.LEVEL_50) == null, "C's invite refused locally: " + ff[2].status());
 
-                s.step = "A invites B";
-                check(ff[0].invite(b.getUUID(), com.battlenexus.core.match.MatchRules.GameType.SINGLES,
-                        com.battlenexus.core.match.MatchRules.LevelRule.LEVEL_50) == null, "A's invite refused: " + ff[0].status());
-                await("B to see A's invite", () -> ff[1].invite(a.getUUID()) != null && ff[1].invite(a.getUUID()).ready(), 60_000);
-                check(ff[1].invite(a.getUUID()).format().equals("SINGLES/LEVEL_50"), "format " + ff[1].invite(a.getUUID()).format());
+                s.step = crossed ? "A and B invite each other at the same moment" : "A invites B";
+                inviteAt[0] = System.currentTimeMillis();
+                if (crossed) {
+                    var both = new java.util.concurrent.CountDownLatch(1);
+                    String[] why2 = new String[2];
+                    Thread other = new Thread(() -> {
+                        try { both.await(); } catch (InterruptedException ignored) { }
+                        why2[1] = ff[1].invite(a.getUUID(), com.battlenexus.core.match.MatchRules.GameType.SINGLES, com.battlenexus.core.match.MatchRules.LevelRule.LEVEL_100);
+                    });
+                    other.start();
+                    both.countDown();
+                    why2[0] = ff[0].invite(b.getUUID(), com.battlenexus.core.match.MatchRules.GameType.SINGLES, com.battlenexus.core.match.MatchRules.LevelRule.LEVEL_50);
+                    other.join();
+                    check(why2[0] == null && why2[1] == null, "invites refused: " + why2[0] + " / " + why2[1]);
+                    await("one of them to see the other's invite", () -> ready(ff[0], b.getUUID()) || ready(ff[1], a.getUUID()), 60_000);
+                    Thread.sleep(2000);
+                    check(!(ready(ff[0], b.getUUID()) && ready(ff[1], a.getUUID())), "both see an invite to answer");
+                    acceptor[0] = ready(ff[0], b.getUUID()) ? 0 : 1;
+                } else {
+                    check(ff[0].invite(b.getUUID(), com.battlenexus.core.match.MatchRules.GameType.SINGLES,
+                            com.battlenexus.core.match.MatchRules.LevelRule.LEVEL_50) == null, "A's invite refused: " + ff[0].status());
+                    await("B to see A's invite", () -> ready(ff[1], a.getUUID()), 60_000);
+                    check(ff[1].invite(a.getUUID()).format().equals("SINGLES/LEVEL_50"), "format " + ff[1].invite(a.getUUID()).format());
+                    acceptor[0] = 1;
+                }
+                inviteAt[1] = System.currentTimeMillis();
                 Thread.sleep(3000);
                 strangerSeen.set(ff[0].invite(c.getUUID()) != null);
                 s.step = "C's invite reaches A as a friend request";
@@ -839,8 +937,8 @@ public final class LockstepGameTests implements FabricGameTest {
                 check(!ff[0].requests().containsKey(b.getUUID()) && !ff[1].requests().containsKey(a.getUUID()),
                         "friends who already added each other were asked again");
 
-                s.step = "B accepts";
-                String why = ff[1].accept(a.getUUID());
+                s.step = "the invited one accepts";
+                String why = ff[acceptor[0]].accept((acceptor[0] == 1 ? a : b).getUUID());
                 check(why == null, "accept refused: " + why);
                 var battle = com.battlenexus.fabric.p2p.NetMatch.Stage.BATTLE;
                 var failed = com.battlenexus.fabric.p2p.NetMatch.Stage.FAILED;
@@ -857,6 +955,15 @@ public final class LockstepGameTests implements FabricGameTest {
                     com.battlenexus.fabric.lockstep.LockstepService.leave(a.getUUID(), "test over");
                     com.battlenexus.fabric.lockstep.LockstepService.leave(b.getUUID(), "test over");
                 }).join();
+                if (via != 0) {
+                    s.step = "B closes the game: A sees them go offline";
+                    ff[1].stop();
+                    long closed = System.currentTimeMillis();
+                    await("A to see B offline", () -> !ff[0].online(b.getUUID()), 20_000);
+                    com.battlenexus.fabric.BattleNexusMod.LOG.info("[Battle Nexus] test: invite arrived in {} ms, offline seen after {} ms", inviteAt[1] - inviteAt[0],
+                            System.currentTimeMillis() - closed);
+                    check(inviteAt[1] - inviteAt[0] < 15_000, "the invite took " + (inviteAt[1] - inviteAt[0]) + " ms");
+                }
                 s.step = "done";
             } catch (Throwable e) {
                 s.error = s.step + ": " + e;
@@ -906,6 +1013,124 @@ public final class LockstepGameTests implements FabricGameTest {
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200000)
     public void findMatchPairsWhenOnlyOnePlayerSeesTheOtherInTheQueue(GameTestHelper helper) {
         findMatchDuel(helper, true, false, true, true);
+    }
+
+    // ======== Battle teams: only registered, legitimate Pokémon go online ========
+
+    /** A full party isn't enough: online battles need a battle team built from registered Pokémon. */
+    @GameTest(template = EMPTY_STRUCTURE)
+    public void onlineBattlesNeedARegisteredBattleTeamNotJustAParty(GameTestHelper helper) {
+        ServerPlayer p = helper.makeMockServerPlayerInLevel();
+        var party = com.cobblemon.mod.common.util.PlayerExtensionsKt.party(p);
+        party.clearParty();
+        for (Pokemon mon : alpha()) party.add(mon);
+        var singles = com.battlenexus.core.match.MatchRules.GameType.SINGLES;
+        String why = com.battlenexus.fabric.lockstep.LockstepService.problem(p, singles, false);
+        check(why != null && why.contains("Team tab"), "an unregistered party was let online: " + why);
+
+        giveTeam(p, alpha());
+        check(com.battlenexus.fabric.lockstep.LockstepService.problem(p, singles, true) == null,
+                "a registered, caught team was refused: " + com.battlenexus.fabric.lockstep.LockstepService.problem(p, singles, true));
+        var pick = com.battlenexus.fabric.lockstep.LockstepService.team(p, singles, true);
+        check(pick.team().size() == alpha().size(), "battle team size " + pick.team().size());
+        helper.succeed();
+    }
+
+    /** An admin-spawned Pokémon stays out of online battles even when it is registered. */
+    @GameTest(template = EMPTY_STRUCTURE)
+    public void anAdminSpawnedPokemonCantJoinAnOnlineBattle(GameTestHelper helper) {
+        ServerPlayer p = helper.makeMockServerPlayerInLevel();
+        giveTeam(p, alpha());
+        Pokemon spawned = PokemonProperties.Companion.parse("mewtwo level=50").create();
+        com.battlenexus.fabric.provenance.ProvenanceStore.write(spawned, com.battlenexus.core.provenance.ProvenanceChain.empty().append(
+                com.battlenexus.core.provenance.ProvenanceEntry.Type.ACQUIRE, com.battlenexus.core.provenance.AcquisitionMethod.ADMIN_CREATED,
+                spawned.getUuid(), p.getUUID(), "sp:test", 1, "cobblemon:mewtwo", 50, "/pokegive"));
+        com.cobblemon.mod.common.util.PlayerExtensionsKt.party(p).add(spawned);
+        com.battlenexus.core.model.Registration reg = null;
+        try { reg = registerFor(p, spawned); } catch (AssertionError refused) { /* refused outright: also kept out */ }
+        if (reg != null) {
+            var all = new java.util.ArrayList<>(com.battlenexus.fabric.NexusServices.registration().registrations(p.getUUID()));
+            all.add(reg);
+            com.battlenexus.fabric.NexusServices.roster().injectRemote(p.getUUID(), all);
+            var keys = new java.util.ArrayList<>(com.battlenexus.fabric.registration.TeamBook.get(p.getUUID()).activeTeam());
+            keys.set(0, reg.key());
+            com.battlenexus.fabric.registration.TeamBook.setTeam(p.getUUID(), 0, keys);
+            for (boolean ranked : new boolean[]{false, true}) {
+                String why = com.battlenexus.fabric.lockstep.LockstepService.problem(p, com.battlenexus.core.match.MatchRules.GameType.SINGLES, ranked);
+                check(why != null && why.contains("Mewtwo"), (ranked ? "ranked" : "casual") + " let an admin-spawned Pokémon in: " + why);
+            }
+        }
+        // (A refused registration keeps it out too.)
+        helper.succeed();
+    }
+
+    // ======== No free loot: battle Pokémon that faint drop nothing ========
+
+    /**
+     * Battle copies belong to nobody, so Cobblemon counted a fainted one as wild and dropped its loot,
+     * held item and experience. In the arena nothing drops; outside it the same Pokémon does (the control,
+     * so this test can tell).
+     */
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void pokemonThatFaintInTheArenaDropNothing(GameTestHelper helper) {
+        var server = helper.getLevel().getServer();
+        var arena = ArenaManager.level(server);
+        ServerPlayer killer = helper.makeMockServerPlayerInLevel();
+        var inArenaAt = new net.minecraft.core.BlockPos(4000, 120, 4000);
+        var outsideAt = helper.absolutePos(new net.minecraft.core.BlockPos(1, 2, 1));
+        killWildHolder(arena, inArenaAt, killer);
+        killWildHolder(helper.getLevel(), outsideAt, killer);
+        // Count at once and again after the death animation (Cobblemon finishes a death over ~20 ticks).
+        int[] first = {drops(arena, inArenaAt), drops(helper.getLevel(), outsideAt)};
+        helper.runAfterDelay(60, () -> {
+            int inArena = Math.max(first[0], drops(arena, inArenaAt));
+            int outside = Math.max(first[1], drops(helper.getLevel(), outsideAt));
+            check(outside > 0, "control: a wild Pokémon holding a diamond, beaten by a player, dropped nothing outside the arena either");
+            check(inArena == 0, inArena + " drops from a Pokémon that fainted in the arena");
+            helper.succeed();
+        });
+    }
+
+    /** A wild Pokémon holding a diamond, beaten by {@code killer} at {@code at}. */
+    private static void killWildHolder(net.minecraft.server.level.ServerLevel level, net.minecraft.core.BlockPos at, ServerPlayer killer) {
+        level.getChunk(at.getX() >> 4, at.getZ() >> 4);
+        Pokemon p = PokemonProperties.Companion.parse("pikachu level=30").create();
+        p.swapHeldItem(new ItemStack(net.minecraft.world.item.Items.DIAMOND), false, false);
+        var e = new com.cobblemon.mod.common.entity.pokemon.PokemonEntity(level, p, com.cobblemon.mod.common.CobblemonEntities.POKEMON);
+        e.moveTo(at.getX() + 0.5, at.getY(), at.getZ() + 0.5);
+        level.addFreshEntity(e);
+        e.setHealth(0f);
+        e.die(level.damageSources().playerAttack(killer));
+    }
+
+    private static int drops(net.minecraft.server.level.ServerLevel level, net.minecraft.core.BlockPos at) {
+        var box = new net.minecraft.world.phys.AABB(at).inflate(6);
+        return level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, box).size()
+                + level.getEntitiesOfClass(net.minecraft.world.entity.ExperienceOrb.class, box).size();
+    }
+
+    /** Where a player's lockstep battle stands, for failure messages. */
+    static String diag(ServerPlayer p) {
+        var s = com.battlenexus.fabric.lockstep.LockstepService.sessionOf(p.getUUID());
+        if (s == null) return " [no session]";
+        StringBuilder b = new StringBuilder(" [" + s.phase() + " sent " + s.choicesSent() + " applied " + s.choicesApplied());
+        var battle = s.battle();
+        if (battle != null) {
+            b.append(" turn ").append(battle.getTurn()).append(battle.getEnded() ? " ended" : "");
+            for (BattleActor actor : battle.getActors()) {
+                var req = actor.getRequest();
+                b.append(" | ").append(actor.getClass().getSimpleName()).append(" must=").append(actor.getMustChoose())
+                        .append(" resp=").append(actor.getResponses().size())
+                        .append(req == null ? " req=null" : " wait=" + req.getWait() + " force=" + req.getForceSwitch());
+            }
+        }
+        if (s.abortReason() != null) b.append(" abort=").append(s.abortReason());
+        return b.append("]").toString();
+    }
+
+    private static boolean ready(com.battlenexus.fabric.p2p.Friends f, java.util.UUID from) {
+        var i = f.invite(from);
+        return i != null && i.incoming && i.ready();
     }
 
     /** Topics in memory, every message delivered twice after a short random delay: like two public brokers. */
@@ -963,7 +1188,33 @@ public final class LockstepGameTests implements FabricGameTest {
     }
 
     private void findMatchDuel(GameTestHelper helper, boolean blockDirect, boolean remoteSign, boolean viaBrokers, boolean oneSided) {
-        var bus = viaBrokers ? new TestBrokers() : null;
+        findMatchDuel(helper, blockDirect, remoteSign, viaBrokers, oneSided, false, false);
+    }
+
+    /** A stale queue entry (a game that searched and left) must not be tried when brokers are up. */
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200000)
+    public void findMatchIgnoresLeftoverQueueEntriesAndPairsFast(GameTestHelper helper) {
+        findMatchDuel(helper, true, false, true, false, true, false);
+    }
+
+    static final boolean REAL_BROKERS = Boolean.getBoolean("nexus.realBrokers");
+
+    /** Over the real public brokers (needs internet; run with -PrealBrokers=true), B never sees A in the DHT. */
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200000)
+    public void findMatchOverTheRealPublicBrokersOneSidedWithALeftoverEntry(GameTestHelper helper) {
+        if (!REAL_BROKERS) {
+            com.battlenexus.fabric.BattleNexusMod.LOG.info("[Battle Nexus] SKIPPED real-broker Find Match test (run with -PrealBrokers=true)");
+            helper.succeed();
+            return;
+        }
+        findMatchDuel(helper, true, false, true, true, true, true);
+    }
+
+    private void findMatchDuel(GameTestHelper helper, boolean blockDirect, boolean remoteSign, boolean viaBrokers, boolean oneSided,
+                               boolean ghost, boolean realBrokers) {
+        var testBus = viaBrokers && !realBrokers ? new TestBrokers() : null;
+        var realBuses = new com.battlenexus.core.net.BrokerSet[2];
+        String salt = java.util.UUID.randomUUID().toString();
         var asked = new java.util.concurrent.atomic.AtomicInteger();
         var server = helper.getLevel().getServer();
         var lo = java.net.InetAddress.getLoopbackAddress();
@@ -1006,6 +1257,28 @@ public final class LockstepGameTests implements FabricGameTest {
                     relayNode.set(volunteer.relay);
                     check(com.battlenexus.core.dht.Relays.announce(vdht, java.time.Duration.ofSeconds(3)) > 0, "relay not listed");
                 }
+                if (ghost) {
+                    // A game that queued for this format and closed: its DHT entry stays behind.
+                    s.step = "a leftover queue entry";
+                    var gone = new com.battlenexus.core.dht.DhtClient(new java.net.DatagramSocket(new java.net.InetSocketAddress(lo, 0)), null, true, seed);
+                    long w = com.battlenexus.core.dht.Rendezvous.window(System.currentTimeMillis());
+                    gone.announce(com.battlenexus.core.dht.Rendezvous.queueKey("SINGLES/LEVEL_50", com.battlenexus.fabric.lockstep.LockstepService.fingerprint(), w),
+                            java.time.Duration.ofSeconds(3));
+                    gone.close();
+                }
+                if (realBrokers) {
+                    s.step = "connecting to the public brokers";
+                    for (int i = 0; i < 2; i++) {
+                        realBuses[i] = new com.battlenexus.core.net.BrokerSet(com.battlenexus.core.net.BrokerSet.PUBLIC);
+                        realBuses[i].setLog(msg -> com.battlenexus.fabric.BattleNexusMod.LOG.info("[Battle Nexus] test broker: {}", msg));
+                        cleanup.add(realBuses[i]);
+                    }
+                    long until = System.currentTimeMillis() + 15_000;
+                    while ((!realBuses[0].connected() || !realBuses[1].connected()) && System.currentTimeMillis() < until) Thread.sleep(100);
+                    check(realBuses[0].connected() && realBuses[1].connected(), "couldn't reach any public broker");
+                    com.battlenexus.fabric.BattleNexusMod.LOG.info("[Battle Nexus] test brokers up: {} and {} of {}", realBuses[0].connectedCount(),
+                            realBuses[1].connectedCount(), com.battlenexus.core.net.BrokerSet.PUBLIC.size());
+                }
                 var dhts = new com.battlenexus.core.dht.DhtClient[2];
                 for (int i = 0; i < 2; i++) dhts[i] = new com.battlenexus.core.dht.DhtClient(
                         new java.net.DatagramSocket(new java.net.InetSocketAddress(lo, 0)), null, true, seed);
@@ -1015,13 +1288,14 @@ public final class LockstepGameTests implements FabricGameTest {
                     java.util.function.UnaryOperator<com.battlenexus.core.net.Datagrams> wrap = blockDirect
                             ? d -> com.battlenexus.core.net.Datagrams.blocking(d, addr -> addr.getPort() == otherPort, () -> true)
                             : java.util.function.UnaryOperator.identity();
-                    var node = new com.battlenexus.fabric.p2p.NexusNode(dhts[i], wrap, null, bus);
+                    var node = new com.battlenexus.fabric.p2p.NexusNode(dhts[i], wrap, null, realBrokers ? realBuses[i] : testBus);
                     cleanup.add(node);
                     var who = remoteSign ? mojang.remoteIdentity(players[i], server, asked) : mojang.identity(players[i]);
                     mm[i] = new com.battlenexus.fabric.p2p.Matchmaker(server, node, who, keys[i], mojang.trust(),
                             com.battlenexus.fabric.p2p.ReceiptBook.forAccount(books, players[i].getUUID()), settings);
                 }
                 if (oneSided) mm[1].ignorePeers = x -> true;
+                for (var m : mm) m.topicSalt = salt;
 
                 s.step = "both press Find a match";
                 String[] why = new String[2];
@@ -1078,7 +1352,7 @@ public final class LockstepGameTests implements FabricGameTest {
         helper.succeedWhen(() -> {
             check(s.error == null, s.error);
             check(s.finished, "still " + s.step + (mm[0] != null && mm[1] != null ? " (A " + mm[0].state() + " '" + mm[0].status() + "', B "
-                    + mm[1].state() + " '" + mm[1].status() + "')" : ""));
+                    + mm[1].state() + " '" + mm[1].status() + "')" : "") + diag(a) + diag(b));
             var ra = mm[0].lastReceipt();
             check(ra != null && ra.toJson().equals(mm[1].lastReceipt().toJson()), "the players hold different receipts");
             check(mm[0].book().all().size() == 1 && mm[1].book().all().size() == 1, "receipt books");
@@ -1090,7 +1364,12 @@ public final class LockstepGameTests implements FabricGameTest {
             var expected = blockDirect && !viaBrokers ? com.battlenexus.core.net.PeerConnection.Path.RELAY : com.battlenexus.core.net.PeerConnection.Path.DIRECT;
             check(paths[0] == expected && paths[1] == expected, "paths " + paths[0] + "/" + paths[1] + ", expected " + expected);
             if (blockDirect && !viaBrokers) check(relayNode.get().forwardedPackets() > 0, "the relay forwarded nothing");
-            if (viaBrokers) check(bus.published.get() > 20, "only " + bus.published.get() + " broker messages: the match didn't go through them");
+            if (testBus != null) check(testBus.published.get() > 20, "only " + testBus.published.get() + " broker messages: the match didn't go through them");
+            if (viaBrokers) {
+                long took = Math.max(mm[0].pairedAt, mm[1].pairedAt) - Math.min(mm[0].searchStartedAt, mm[1].searchStartedAt);
+                com.battlenexus.fabric.BattleNexusMod.LOG.info("[Battle Nexus] test paired in {} ms{}{}", took, oneSided ? " (one-sided)" : "", realBrokers ? " over the public brokers" : "");
+                check(took < 20_000, "pairing took " + took + " ms");
+            }
         });
     }
 

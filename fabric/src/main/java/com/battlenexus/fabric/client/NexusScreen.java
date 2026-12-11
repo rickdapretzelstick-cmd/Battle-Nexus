@@ -241,7 +241,7 @@ public final class NexusScreen extends Screen {
             color = noticeError ? Ui.BAD : M_MUTED;
         } else {
             text = switch (view()) {
-                case TEAM_TAB -> "Go through your party and PC boxes with < and >: pick a Pokémon and press Register.";
+                case TEAM_TAB -> "Register Pokémon on the left. Pick registered ones on the right to build a team: your battle team goes online.";
                 case PRACTICE_TAB -> "Practice works offline: no ratings, nothing reported.";
                 case RANKINGS_TAB -> "Rebuilt every hour from results both players signed.";
                 case HISTORY_TAB -> "Your battles on this computer.";
@@ -642,6 +642,53 @@ public final class NexusScreen extends Screen {
     private int selectedSlot = -1;
     private boolean pcRequested;
 
+    // Premade teams (right card, under the registered Pokémon): pages Team 1–6, six slots each.
+    private static final int TEAM_X = 853, TEAM_Y = 430, TEAM_PITCH = 82, TEAM_W = 70, TEAM_H = 67;
+    private static JsonObject teamState;
+    private static int shownTeam = -1;
+    private boolean teamsRequested;
+
+    /** The player's teams from the server. */
+    public static void setTeams(String json) {
+        try {
+            teamState = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+            if (shownTeam < 0) shownTeam = teamState.get("active").getAsInt();
+            pcStamp++;
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    private static void sendTeamEdit(JsonObject o) {
+        if (ClientPlayNetworking.canSend(NexusPayloads.TeamEdit.TYPE)) ClientPlayNetworking.send(new NexusPayloads.TeamEdit(o.toString()));
+    }
+
+    private static List<String> teamKeys(int team) {
+        List<String> out = new ArrayList<>();
+        if (teamState == null || team < 0) return out;
+        var teams = teamState.getAsJsonArray("teams");
+        if (team < teams.size()) for (var k : teams.get(team).getAsJsonArray()) out.add(k.getAsString());
+        return out;
+    }
+
+    private static int activeTeam() { return teamState == null ? 0 : teamState.get("active").getAsInt(); }
+
+    private static void setTeamKeys(int team, List<String> keys) {
+        JsonObject o = new JsonObject();
+        o.addProperty("op", "set");
+        o.addProperty("team", team);
+        com.google.gson.JsonArray a = new com.google.gson.JsonArray();
+        keys.forEach(a::add);
+        o.add("keys", a);
+        // Show it at once; the server's answer replaces it.
+        if (teamState != null) teamState.getAsJsonArray("teams").set(team, a.deepCopy());
+        sendTeamEdit(o);
+    }
+
+    private int[] teamBox(int i) {
+        int x0 = TEAM_X + i * TEAM_PITCH;
+        return new int[]{mx(x0), my(TEAM_Y), mx(x0 + TEAM_W) - mx(x0), my(TEAM_Y + TEAM_H) - my(TEAM_Y)};
+    }
+
     /** A page of the party or PC from the server. */
     public static void setPcPage(String json) {
         try {
@@ -674,6 +721,34 @@ public final class NexusScreen extends Screen {
             pcRequested = true; // fresh each time the screen opens: boxes change outside it
             requestPage(pcPageIndex);
         }
+        if (!teamsRequested) {
+            teamsRequested = true;
+            JsonObject get = new JsonObject();
+            get.addProperty("op", "get");
+            sendTeamEdit(get);
+        }
+        boolean teamsReady = teamState != null && ClientPlayNetworking.canSend(NexusPayloads.TeamEdit.TYPE) && !OnlineClient.visiting();
+        int shown = Math.max(0, shownTeam);
+        button(853, 378, 903, 416, "<", 0, () -> {
+            shownTeam = Math.floorMod(Math.max(0, shownTeam) - 1, com.battlenexus.fabric.registration.TeamBook.TEAMS);
+            rebuildWidgets();
+        }).skin("button_purple", 10).labelScale(sc(20)).enabled(teamsReady);
+        button(1286, 378, 1336, 416, ">", 0, () -> {
+            shownTeam = Math.floorMod(Math.max(0, shownTeam) + 1, com.battlenexus.fabric.registration.TeamBook.TEAMS);
+            rebuildWidgets();
+        }).skin("button_purple", 10).labelScale(sc(20)).enabled(teamsReady);
+        button(853, 556, 1090, 598, shown == activeTeam() ? "Battle team" : "Use for battles", 0, () -> {
+            JsonObject o = new JsonObject();
+            o.addProperty("op", "use");
+            o.addProperty("team", Math.max(0, shownTeam));
+            if (teamState != null) teamState.addProperty("active", Math.max(0, shownTeam));
+            sendTeamEdit(o);
+            rebuildWidgets();
+        }).skin("button_green", 12).labelScale(sc(20)).enabled(teamsReady && shown != activeTeam());
+        button(1100, 556, 1336, 598, "Clear team", 0, () -> {
+            setTeamKeys(Math.max(0, shownTeam), List.of());
+            rebuildWidgets();
+        }).skin("button_red", 12).labelScale(sc(20)).enabled(teamsReady && !teamKeys(shown).isEmpty());
         boolean pcReady = pcPage != null && ClientPlayNetworking.canSend(NexusPayloads.RegisterPc.TYPE);
         int pages = pcPage == null ? 1 : pcPage.get("pages").getAsInt();
         button(333, 176, 393, 222, "<", 0, () -> {
@@ -695,6 +770,7 @@ public final class NexusScreen extends Screen {
             if (selectedKey != null && ClientPlayNetworking.canSend(NexusPayloads.Unregister.TYPE)) {
                 ClientPlayNetworking.send(new NexusPayloads.Unregister(selectedKey));
                 selectedKey = null;
+                teamsRequested = false; // the server takes the removed one out of every team
                 // The "registered" marks change: fetch the page again shortly.
                 net.minecraft.Util.backgroundExecutor().execute(() -> {
                     try { Thread.sleep(300); } catch (InterruptedException ignored) { }
@@ -746,6 +822,26 @@ public final class NexusScreen extends Screen {
             int[] b = regBox(i);
             Ui.sprite(g, "slot", b[0], b[1], b[2], b[3]);
         }
+        if (regs.size() > cols * rows) {
+            String more = (regScroll + 1) + " / " + ((regs.size() + cols - 1) / cols - rows + 1) + "  (scroll)";
+            float ms = sc(12);
+            Ui.text(g, font, more, mx(1336) - Math.round(font.width(more) * ms), my(190) - Math.round(4 * ms), M_MUTED, ms, true);
+        }
+        // Teams
+        int shown = Math.max(0, shownTeam);
+        String tt = teamState == null ? "Loading your teams…" : "Team " + (shown + 1) + (shown == activeTeam() ? "  ·  battle team" : "");
+        int tw2 = Math.round(font.width(tt) * hs);
+        Ui.text(g, font, tt, (mx(903) + mx(1286) - tw2) / 2, my(397) - Math.round(4 * hs), shown == activeTeam() ? Ui.GOLD : 0xFFFFFFFF, hs, true);
+        for (int i = 0; i < com.battlenexus.fabric.registration.TeamBook.SIZE; i++) {
+            int[] b = teamBox(i);
+            Ui.sprite(g, "slot", b[0], b[1], b[2], b[3]);
+        }
+        if (teamState != null && teamKeys(shown).isEmpty()) {
+            List<net.minecraft.util.FormattedCharSequence> lines = font.split(Component.literal(regs.isEmpty()
+                    ? "Register Pokémon first, then pick them above to build a team."
+                    : "Pick registered Pokémon above to put them in this team. Online battles use your battle team."), mx(1336) - mx(853));
+            for (int i = 0; i < lines.size(); i++) g.drawString(font, lines.get(i), mx(853), my(510) + i * 10, M_MUTED, false);
+        }
     }
 
     private ItemStack pcIcon(JsonObject s) {
@@ -781,11 +877,30 @@ public final class NexusScreen extends Screen {
         }
         List<Registration> regs = registrations();
         int cols = regCols(), rows = regRows();
+        List<String> inTeam = teamKeys(Math.max(0, shownTeam));
+        for (int t = 0; t < inTeam.size(); t++) {
+            Registration r = byKey(regs, inTeam.get(t));
+            if (r == null) continue;
+            int[] b = teamBox(t);
+            item(g, icons.computeIfAbsent(r.key(), k -> Labels.pokemonIcon(r.snapshot().profile())), b[0] + b[2] / 2, b[1] + b[3] / 2 - b[3] / 10, Math.min(b[2], b[3]) * 3 / 5);
+            g.fill(b[0] + 2, b[1] + b[3] - 2, b[0] + b[2] - 2, b[1] + b[3], verdictColor(r));
+            if (Ui.inside(mouseX, mouseY, b[0], b[1], b[2], b[3])) {
+                List<Component> t2 = new ArrayList<>();
+                t2.add(Component.literal(Labels.speciesName(r.snapshot().profile().species())).withStyle(net.minecraft.ChatFormatting.WHITE));
+                t2.addAll(Labels.registrationLines(r));
+                t2.add(Component.literal("Click to take it out of the team").withStyle(net.minecraft.ChatFormatting.GRAY));
+                tip = t2;
+            }
+        }
         for (int i = regScroll * cols; i < Math.min(regs.size(), (regScroll + rows) * cols); i++) {
             Registration r = regs.get(i);
             int[] b = regBox(i);
             item(g, icons.computeIfAbsent(r.key(), k -> Labels.pokemonIcon(r.snapshot().profile())), b[0] + b[2] / 2, b[1] + b[3] / 2 - b[3] / 10, Math.min(b[2], b[3]) * 3 / 5);
             g.fill(b[0] + 2, b[1] + b[3] - 2, b[0] + b[2] - 2, b[1] + b[3], verdictColor(r));
+            if (inTeam.contains(r.key())) {
+                int ck = Math.max(6, b[2] / 4);
+                Ui.sprite(g, "icon_check", b[0] + b[2] - ck - 1, b[1] + 1, ck, ck);
+            }
             if (r.key().equals(selectedKey)) outline(g, b[0], b[1], b[2], b[3], 0xFFFFFFFF);
             if (Ui.inside(mouseX, mouseY, b[0], b[1], b[2], b[3])) {
                 List<Component> t = new ArrayList<>();
@@ -799,7 +914,12 @@ public final class NexusScreen extends Screen {
 
     private int regCols() { return 7; }
 
-    private int regRows() { return 5; }
+    private int regRows() { return 2; }
+
+    private static Registration byKey(List<Registration> regs, String key) {
+        for (Registration r : regs) if (r.key().equals(key)) return r;
+        return null;
+    }
 
     private int[] regBox(int i) {
         int col = i % regCols(), row = i / regCols() - regScroll;
@@ -818,11 +938,33 @@ public final class NexusScreen extends Screen {
         }
         List<Registration> regs = registrations();
         int cols = regCols(), rows = regRows();
+        int shown = Math.max(0, shownTeam);
+        List<String> inTeam = teamKeys(shown);
+        for (int t = 0; t < inTeam.size(); t++) {
+            int[] b = teamBox(t);
+            if (Ui.inside(mouseX, mouseY, b[0], b[1], b[2], b[3]) && teamState != null && !OnlineClient.visiting()) {
+                List<String> keys = new ArrayList<>(inTeam);
+                keys.remove(t);
+                setTeamKeys(shown, keys);
+                rebuildWidgets();
+                return true;
+            }
+        }
         for (int i = regScroll * cols; i < Math.min(regs.size(), (regScroll + rows) * cols); i++) {
             int[] b = regBox(i);
             if (Ui.inside(mouseX, mouseY, b[0], b[1], b[2], b[3])) {
                 String k = regs.get(i).key();
-                selectedKey = k.equals(selectedKey) ? null : k;
+                selectedKey = k;
+                // Picking a registered Pokémon puts it in the team shown (if there's room).
+                if (teamState != null && !OnlineClient.visiting() && !inTeam.contains(k)) {
+                    if (inTeam.size() >= com.battlenexus.fabric.registration.TeamBook.SIZE) {
+                        showNotice("Team " + (shown + 1) + " is full: click one of its Pokémon to take it out.", true);
+                    } else {
+                        List<String> keys = new ArrayList<>(inTeam);
+                        keys.add(k);
+                        setTeamKeys(shown, keys);
+                    }
+                }
                 rebuildWidgets();
                 return true;
             }

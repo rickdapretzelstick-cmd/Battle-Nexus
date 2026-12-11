@@ -36,31 +36,68 @@ public final class LockstepService {
      */
     public static String start(ServerPlayer p, UUID matchId, UUID opponent, MatchRules.GameType type, MatchRules.LevelRule levels,
                                Consumer<String> send) {
-        String problem = problem(p, type);
+        return start(p, matchId, opponent, type, levels, false, send);
+    }
+
+    /** @param ranked a ladder match: the team must pass the ranked checks, not just the casual ones */
+    public static String start(ServerPlayer p, UUID matchId, UUID opponent, MatchRules.GameType type, MatchRules.LevelRule levels,
+                               boolean ranked, Consumer<String> send) {
+        String problem = problem(p, type, ranked);
         if (problem != null) return problem;
-        List<Pokemon> team = new ArrayList<>();
-        for (Pokemon pk : PlayerExtensionsKt.party(p)) {
-            if (pk != null && team.size() < type.maxTeam) team.add(pk);
-        }
-        LockstepBattle s = new LockstepBattle(p, matchId, opponent, type, levels, team, send);
+        TeamPick pick = team(p, type, ranked);
+        if (pick.problem() != null) return pick.problem();
+        LockstepBattle s = new LockstepBattle(p, matchId, opponent, type, levels, pick.team(), send);
         SESSIONS.put(p.getUUID(), s);
         s.begin(p);
         return null;
     }
 
+    /** The team for an online battle, or why there isn't one. */
+    public record TeamPick(List<Pokemon> team, String problem) {}
+
+    /**
+     * The player's battle team: the registered copies of the Pokémon in their chosen team (Team tab),
+     * each checked again here (owner, payload, provenance, legality). Never the live party: what goes
+     * online is exactly what was registered.
+     */
+    public static TeamPick team(ServerPlayer p, MatchRules.GameType type, boolean ranked) {
+        var regs = com.battlenexus.fabric.NexusServices.registration().registrations(p.getUUID());
+        java.util.Map<String, com.battlenexus.core.model.Registration> byKey = new java.util.HashMap<>();
+        for (var r : regs) byKey.put(r.key(), r);
+        var book = com.battlenexus.fabric.registration.TeamBook.pruned(p.getUUID(), byKey.keySet());
+        List<String> keys = book.activeTeam();
+        int n = book.active() + 1;
+        if (keys.isEmpty()) return new TeamPick(List.of(), "Your battle team (Team " + n + ") is empty: build one from registered Pokémon in the Team tab.");
+        var strictness = ranked ? com.battlenexus.fabric.registration.TeamVerifier.Strictness.RANKED_ACCEPTS_LEGACY
+                : com.battlenexus.fabric.registration.TeamVerifier.Strictness.CASUAL;
+        List<Pokemon> team = new ArrayList<>();
+        for (String k : keys) {
+            if (team.size() >= type.maxTeam) break;
+            var checked = com.battlenexus.fabric.NexusServices.teamVerifier().check(byKey.get(k), p.getUUID(), strictness, p.registryAccess());
+            if (!checked.ok()) {
+                String name = com.battlenexus.fabric.menu.Labels.speciesName(byKey.get(k).snapshot().profile().species());
+                return new TeamPick(List.of(), name + " can't battle " + (ranked ? "on the ladder" : "online") + ": " + checked.problems().get(0) + ".");
+            }
+            team.add(checked.pokemon());
+        }
+        if (team.size() < type.minTeam) {
+            return new TeamPick(List.of(), type.displayName + " needs at least " + type.minTeam + " Pokémon in your battle team (Team " + n + ").");
+        }
+        return new TeamPick(team, null);
+    }
+
     /** Why this player can't start an online battle right now, or null when they can. */
     public static String problem(ServerPlayer p, MatchRules.GameType type) {
+        return problem(p, type, false);
+    }
+
+    public static String problem(ServerPlayer p, MatchRules.GameType type, boolean ranked) {
         if (Visitors.isVisitor(p)) return "You're visiting another world. Go home first.";
         if (SESSIONS.containsKey(p.getUUID())) return "You're already in an online battle.";
         if (PracticeService.sessionOf(p.getUUID()) != null) return "Finish your practice battle first.";
         if (MatchService.matchOf(p.getUUID()) != null) return "You're already in a Nexus match.";
         if (PlayerExtensionsKt.isInBattle(p)) return "You're already in a battle.";
-        List<Pokemon> team = new ArrayList<>();
-        for (Pokemon pk : PlayerExtensionsKt.party(p)) {
-            if (pk != null && team.size() < type.maxTeam) team.add(pk);
-        }
-        if (team.size() < type.minTeam) return type.displayName + " needs at least " + type.minTeam + " Pokémon in your party.";
-        return null;
+        return team(p, type, ranked).problem();
     }
 
     /** A message from the other player's game for this player's battle. Any thread. */

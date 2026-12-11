@@ -162,7 +162,7 @@ public final class NetMatch implements PeerConnection.Listener, AccountBinding.L
             fail("the player left");
             return;
         }
-        String why = LockstepService.start(p, matchId, who.uuid(), type, levels, conn::send);
+        String why = LockstepService.start(p, matchId, who.uuid(), type, levels, expectedPeer == null, conn::send);
         if (why != null) {
             fail(why);
             return;

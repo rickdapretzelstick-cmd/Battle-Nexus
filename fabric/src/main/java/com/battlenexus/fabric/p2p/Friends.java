@@ -62,7 +62,8 @@ public final class Friends {
 
     /** An invite, either way, from the first connection attempt until it's answered. */
     public static final class Invite {
-        public final boolean incoming;
+        /** Flips to true when both of us invited at once and theirs stands (see "friend-invite"). */
+        public volatile boolean incoming;
         final String inviteId;
         final InetSocketAddress address;
         final long started = System.currentTimeMillis();
@@ -77,6 +78,12 @@ public final class Friends {
         /** Incoming from an account that isn't on our list: only a friend request can come of it. */
         volatile boolean stranger;
         InetSocketAddress relay;
+        /**
+         * Over brokers, each invite or friend request has its own tag, sent in its knock: its connection is
+         * apart from any other between the same two players (a finished friend request, a crossed invite).
+         * Empty over the DHT, where a knock can't carry one.
+         */
+        volatile String tag = "";
         PeerConnection conn;
         AccountBinding binding;
 
@@ -117,7 +124,7 @@ public final class Friends {
     private final Map<UUID, Invite> invites = new ConcurrentHashMap<>();
     /** Incoming connections whose account isn't proven yet. */
     private final List<Invite> pending = new CopyOnWriteArrayList<>();
-    private final Map<InetSocketAddress, Long> handled = new ConcurrentHashMap<>();
+    private final Map<String, Long> handled = new ConcurrentHashMap<>();
     /** Friend requests to us, by account: name. */
     private final Map<UUID, String> requests = new ConcurrentHashMap<>();
     private final java.util.Set<UUID> ignored = ConcurrentHashMap.newKeySet();
@@ -252,6 +259,99 @@ public final class Friends {
         save();
     }
 
+    // ---- live presence and inbox over the brokers ----
+    // DHT entries outlive the game that made them by many minutes, so a friend who left still looked
+    // online and old inbox entries were answered. With brokers up, a game says "I'm here" on its own topic
+    // every two seconds and a friend is online while that keeps coming; an invite is a note on the friend's
+    // inbox topic, repeated until they connect. The DHT is used only when no broker can be reached.
+    private static final long LIVE_MS = 8_000, HERE_EVERY_MS = 2_000;
+    private final Map<UUID, Long> heardAt = new ConcurrentHashMap<>();
+    private final Map<UUID, InetSocketAddress> heardFrom = new ConcurrentHashMap<>();
+    private record Knock(InetSocketAddress from, String tag, long at) { }
+    private final Map<String, Knock> inbox = new ConcurrentHashMap<>();
+    private final java.util.Set<UUID> listeningTo = ConcurrentHashMap.newKeySet();
+    private final java.util.function.Consumer<byte[]> onInbox = b -> {
+        InetSocketAddress a = parseAddress(b);
+        if (a == null) return;
+        String tag = parseTag(b);
+        inbox.put(a + "|" + tag, new Knock(a, tag, System.currentTimeMillis()));
+    };
+
+    private static String parseTag(byte[] payload) {
+        try {
+            JsonObject o = JsonParser.parseString(new String(payload, java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+            String t = o.has("k") ? o.get("k").getAsString() : "";
+            return t.matches("[0-9a-f]{0,32}") ? t : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static String newTag() {
+        return java.util.HexFormat.of().formatHex(randomBytes());
+    }
+
+    private static byte[] randomBytes() {
+        byte[] b = new byte[8];
+        new java.security.SecureRandom().nextBytes(b);
+        return b;
+    }
+    private boolean inboxListening;
+    private long liveSince;
+    private long lastHere;
+    /** Tests: keeps a test's broker topics apart from real players'. */
+    public volatile String topicSalt = "";
+
+    private String topic(String kind, UUID who) {
+        return "battle-nexus/v1/" + kind + "/" + java.util.HexFormat.of().formatHex(Rendezvous.sha1(topicSalt + "|" + kind + "|" + who)).substring(0, 24);
+    }
+
+    private static InetSocketAddress parseAddress(byte[] payload) {
+        try {
+            JsonObject o = JsonParser.parseString(new String(payload, java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+            return new InetSocketAddress(java.net.InetAddress.getByName(o.get("ip").getAsString()), o.get("port").getAsInt());
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static byte[] addressNote(InetSocketAddress self) {
+        JsonObject o = new JsonObject();
+        o.addProperty("ip", self.getAddress().getHostAddress());
+        o.addProperty("port", self.getPort());
+        return o.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    private boolean live() { return node.bus != null && node.bus.connected(); }
+
+    /** Makes an invite (or friend request) to {@code friend} findable: an inbox note, or a DHT inbox entry. */
+    private void knock(UUID friend, InetSocketAddress self, long window, String tag) {
+        if (live()) {
+            byte[] note = addressNote(self);
+            JsonObject o = JsonParser.parseString(new String(note, java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+            o.addProperty("k", tag);
+            node.bus.publish(topic("inbox", friend), o.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        else node.dht.announce(FriendKeys.inbox(friend, window), settings.lookup());
+    }
+
+    private void listenLive() {
+        if (!inboxListening) {
+            inboxListening = true;
+            node.bus.subscribe(topic("inbox", me.uuid()), onInbox);
+        }
+        for (Friend f : friends) {
+            if (!listeningTo.add(f.uuid())) continue;
+            UUID u = f.uuid();
+            node.bus.subscribe(topic("here", u), b -> {
+                InetSocketAddress a = parseAddress(b);
+                if (a == null) return;
+                heardAt.put(u, System.currentTimeMillis());
+                heardFrom.put(u, a);
+            });
+        }
+    }
+
     private boolean isFriend(UUID uuid) {
         for (Friend f : friends) if (f.uuid().equals(uuid)) return true;
         return false;
@@ -260,7 +360,8 @@ public final class Friends {
     // ---- presence and inbox ----
 
     public synchronized void start() {
-        if (loop == null) loop = node.work.scheduleWithFixedDelay(this::cycleSafely, 0, settings.cycleMs(), TimeUnit.MILLISECONDS);
+        long every = node.bus != null ? Math.min(settings.cycleMs(), 1000) : settings.cycleMs();
+        if (loop == null) loop = node.work.scheduleWithFixedDelay(this::cycleSafely, 0, every, TimeUnit.MILLISECONDS);
     }
 
     public synchronized void stop() {
@@ -288,31 +389,50 @@ public final class Friends {
         DhtClient dht = node.dht;
         long now = System.currentTimeMillis();
         long window = Rendezvous.window(now);
-        dht.announce(FriendKeys.presence(me.uuid(), window), settings.lookup());
-        InetSocketAddress self = dht.identity();
+        boolean live = live();
+        if (!live) dht.announce(FriendKeys.presence(me.uuid(), window), settings.lookup());
+        InetSocketAddress self = node.identity();
 
-        for (Friend f : friends) {
-            InetSocketAddress at = null;
-            for (InetSocketAddress a : dht.getPeers(FriendKeys.presence(f.uuid(), window), settings.lookup()).peers()) {
-                if (!dht.isSelf(a) && !a.equals(self)) at = a;
+        if (live) {
+            listenLive();
+            if (self != null && now - lastHere >= HERE_EVERY_MS) {
+                lastHere = now;
+                node.bus.publish(topic("here", me.uuid()), addressNote(self));
             }
-            if (at != null) {
-                online.put(f.uuid(), at);
-                lastSeen.put(f.uuid(), now);
-            } else if (now - lastSeen.getOrDefault(f.uuid(), 0L) > 3 * settings.cycleMs() + settings.lookup().toMillis() * 2) {
-                online.remove(f.uuid()); // missed a few rounds in a row: gone
+            for (Friend f : friends) {
+                Long t = heardAt.get(f.uuid());
+                InetSocketAddress a = heardFrom.get(f.uuid());
+                if (t != null && now - t < LIVE_MS && a != null && !a.equals(self)) online.put(f.uuid(), a);
+                else online.remove(f.uuid());
             }
+            // Listening needs a moment before "offline" means anything.
+            if (liveSince == 0) liveSince = now;
+            if (now - liveSince >= LIVE_MS || online.size() == friends.size()) checkedOnce = true;
+        } else {
+            for (Friend f : friends) {
+                InetSocketAddress at = null;
+                for (InetSocketAddress a : dht.getPeers(FriendKeys.presence(f.uuid(), window), settings.lookup()).peers()) {
+                    if (!dht.isSelf(a) && !a.equals(self)) at = a;
+                }
+                if (at != null) {
+                    online.put(f.uuid(), at);
+                    lastSeen.put(f.uuid(), now);
+                } else if (now - lastSeen.getOrDefault(f.uuid(), 0L) > 3 * settings.cycleMs() + settings.lookup().toMillis() * 2) {
+                    online.remove(f.uuid()); // missed a few rounds in a row: gone
+                }
+            }
+            checkedOnce = true;
         }
-        checkedOnce = true;
 
         // A friend request to each friend who's online, once per session: if they haven't added us yet,
         // their game shows it so they can add us back.
         if (self != null) {
             for (Friend f : friends) {
                 InetSocketAddress at = online.get(f.uuid());
-                if (at == null || requested.contains(f.uuid()) || invites.containsKey(f.uuid()) || hasInviteAt(at)) continue;
+                if (at == null || requested.contains(f.uuid()) || invites.containsKey(f.uuid()) || hasAnyInviteAt(at)) continue;
                 requested.add(f.uuid());
                 Invite r = new Invite(false, f.uuid(), f.name(), at, self, true);
+                if (live) r.tag = newTag();
                 requesting.put(f.uuid(), r);
                 connect(r, self);
             }
@@ -321,8 +441,8 @@ public final class Friends {
             if (now - r.started > settings.answerMs()) {
                 close(r, "no answer");
                 requesting.remove(r.friend, r);
-            } else if (!r.bound) {
-                dht.announce(FriendKeys.inbox(r.friend, window), settings.lookup());
+            } else if (!r.bound && self != null) {
+                knock(r.friend, self, window, r.tag);
             }
         }
 
@@ -332,25 +452,54 @@ public final class Friends {
                 close(i, "no answer");
                 invites.remove(i.friend);
                 if (!i.incoming) say(i.name + " didn't answer the invite.", false);
-            } else if (!i.incoming && !i.bound) {
-                dht.announce(FriendKeys.inbox(i.friend, window), settings.lookup());
+            } else if (!i.incoming && !i.bound && self != null) {
+                knock(i.friend, self, window, i.tag);
             }
         }
-        pending.removeIf(i -> now - i.started > settings.inviteOptions().connectTimeoutMs() + 10_000 && close(i, "timed out"));
+        // Close outside the list walk: closing calls back into onClosed, which removes from this list.
+        for (Invite i : List.copyOf(pending)) {
+            if (now - i.started > settings.inviteOptions().connectTimeoutMs() + 10_000) {
+                pending.remove(i);
+                close(i, "timed out");
+            }
+        }
 
         // Someone invites us: connect back. Who it is shows once their account is proven.
         if (self == null) return;
         handled.values().removeIf(until -> until < now);
-        for (InetSocketAddress a : dht.getPeers(FriendKeys.inbox(me.uuid(), window), settings.lookup()).peers()) {
-            if (dht.isSelf(a) || a.equals(self) || handled.containsKey(a) || hasInviteAt(a)) continue;
-            handled.put(a, now + settings.answerMs());
+        List<Knock> knocking = new ArrayList<>();
+        if (live) {
+            inbox.values().removeIf(k -> now - k.at() > LIVE_MS);
+            knocking.addAll(inbox.values());
+        } else {
+            for (InetSocketAddress a : dht.getPeers(FriendKeys.inbox(me.uuid(), window), settings.lookup()).peers()) knocking.add(new Knock(a, "", now));
+        }
+        for (Knock k : knocking) {
+            InetSocketAddress a = k.from();
+            String key = a + "|" + k.tag();
+            if (dht.isSelf(a) || a.equals(self) || handled.containsKey(key) || hasInviteAt(a, k.tag())) continue;
+            handled.put(key, now + settings.answerMs());
             Invite i = new Invite(true, null, "?", a, self);
-            pending.add(i);
-            connect(i, self);
+            i.tag = k.tag();
+            try {
+                connect(i, self);
+                pending.add(i);
+            } catch (IllegalStateException busy) {
+                // The last connection with them is still closing: answer on a later round.
+                handled.remove(key);
+            }
         }
     }
 
-    private boolean hasInviteAt(InetSocketAddress a) {
+    /** A connection with this player for this tag already exists. */
+    private boolean hasInviteAt(InetSocketAddress a, String tag) {
+        for (Invite i : invites.values()) if (i.address.equals(a) && i.tag.equals(tag)) return true;
+        for (Invite i : pending) if (i.address.equals(a) && i.tag.equals(tag)) return true;
+        for (Invite i : requesting.values()) if (i.address.equals(a) && i.tag.equals(tag)) return true;
+        return false;
+    }
+
+    private boolean hasAnyInviteAt(InetSocketAddress a) {
         for (Invite i : invites.values()) if (i.address.equals(a)) return true;
         for (Invite i : pending) if (i.address.equals(a)) return true;
         for (Invite i : requesting.values()) if (i.address.equals(a)) return true;
@@ -362,24 +511,29 @@ public final class Friends {
     /** Invites an online friend. Any thread. Why not, or null. */
     public String invite(UUID friend, MatchRules.GameType type, MatchRules.LevelRule levels) {
         InetSocketAddress at = online.get(friend);
-        InetSocketAddress self = node.dht.identity();
+        InetSocketAddress self = node.identity();
         if (!isFriend(friend)) return "Not on your friends list.";
         if (at == null) return "They're not online.";
         if (self == null) return "Still finding your public address: try again in a few seconds.";
         if (match != null && match.stage() != NetMatch.Stage.DONE && match.stage() != NetMatch.Stage.FAILED) return "You're already in a battle.";
         Invite old = invites.get(friend);
         if (old != null) return old.incoming ? "They already invited you: press Accept." : "Already invited.";
+        for (Invite p : pending) {
+            // Their invite is on its way (accounts proven, the invite itself not here yet).
+            if (p.address.equals(at) && p.bound && !p.request && !p.stranger) return "They're inviting you right now: their invite shows in a moment.";
+        }
         Invite req = requesting.remove(friend);
         if (req != null) close(req, "an invite replaces the friend request"); // one connection per pair
         String name = friends.stream().filter(f -> f.uuid().equals(friend)).map(Friend::name).findFirst().orElse("?");
         Invite i = new Invite(false, friend, name, at, self);
+        if (live()) i.tag = newTag();
         i.format = type.name() + "/" + levels.name();
         i.nonce = UUID.randomUUID().toString();
         invites.put(friend, i);
         say("Inviting " + name + "…", false);
         node.work.execute(() -> {
             try {
-                node.dht.announce(FriendKeys.inbox(friend, Rendezvous.window(System.currentTimeMillis())), settings.lookup());
+                knock(friend, self, Rendezvous.window(System.currentTimeMillis()), i.tag);
                 connect(i, self);
             } catch (Throwable t) {
                 invites.remove(friend);
@@ -423,7 +577,7 @@ public final class Friends {
     private void connect(Invite i, InetSocketAddress self) {
         i.relay = node.viaBrokers() ? null : Relays.choose(i.inviteId, Relays.find(node.dht, settings.lookup()), List.of(self, i.address));
         synchronized (i) {
-            i.conn = node.matchMux().connect(PeerMux.pairId(i.inviteId), node.addressFor(i.address), i.relay, settings.inviteOptions(), new InviteListener(i));
+            i.conn = node.matchMux().connect(PeerMux.pairId(i.tag.isEmpty() ? i.inviteId : i.inviteId + "|" + i.tag), node.addressFor(i.address), i.relay, settings.inviteOptions(), new InviteListener(i));
         }
     }
 
@@ -472,12 +626,39 @@ public final class Friends {
             if (i.stranger) return;
             switch (t) {
                 case "friend-invite" -> {
-                    if (!i.incoming || !o.has("format") || !o.has("nonce")) return;
+                    if (!o.has("format") || !o.has("nonce")) return;
                     String f = o.get("format").getAsString();
                     if (!f.matches("(SINGLES|DOUBLES)/(AS_IS|LEVEL_50|LEVEL_100)")) return;
+                    if (!i.incoming) {
+                        // We invited each other at the same moment: both invites came over the one connection
+                        // between us. The invite from the account with the lower UUID stands; the other game
+                        // shows it as an invite to answer, and the battle uses its format and nonce.
+                        if (invites.get(i.friend) != i || me.uuid().compareTo(i.friend) < 0) return;
+                        i.format = f;
+                        i.nonce = o.get("nonce").getAsString();
+                        i.incoming = true;
+                        tell(Component.literal("[Battle Nexus] You and " + i.name + " invited each other: theirs is " + pretty(f)
+                                + ". Press N, Play tab, to accept.").withStyle(ChatFormatting.AQUA));
+                        return;
+                    }
                     i.format = f;
                     i.nonce = o.get("nonce").getAsString();
                     pending.remove(i);
+                    Invite mine = invites.get(i.friend);
+                    if (mine != null && mine != i && !mine.incoming) {
+                        // We invited each other at once, over two connections. The invite from the account
+                        // with the lower UUID stands, on both sides.
+                        if (me.uuid().compareTo(i.friend) < 0) {
+                            close(i, "crossed invites: ours stands");
+                            return;
+                        }
+                        tell(Component.literal("[Battle Nexus] You and " + i.name + " invited each other: theirs is " + pretty(f)
+                                + ". Press N, Play tab, to accept.").withStyle(ChatFormatting.AQUA));
+                        mine.answered = true; // replaced, not failed: no "invite ended" message
+                        invites.put(i.friend, i);
+                        close(mine, "crossed invites: theirs stands");
+                        return;
+                    }
                     Invite old = invites.put(i.friend, i);
                     if (old != null && old != i) close(old, "replaced");
                     tell(Component.literal("[Battle Nexus] " + i.name + " invites you to a battle (" + pretty(f) + "). Press N, Play tab, to answer.")
@@ -500,7 +681,7 @@ public final class Friends {
         public void onClosed(String reason, boolean byPeer) {
             pending.remove(i);
             // An old inbox entry (a finished friend request, say) must not stop us answering a real invite from there.
-            if (i.incoming) handled.remove(i.address);
+            if (i.incoming && i.tag.isEmpty()) handled.remove(i.address + "|");
             if (i.request) {
                 requesting.remove(i.friend, i);
                 return;
@@ -541,7 +722,7 @@ public final class Friends {
         @Override
         public void onFailed(String reason, boolean byPeer) {
             pending.remove(i);
-            if (i.incoming) handled.remove(i.address);
+            if (i.incoming && i.tag.isEmpty()) handled.remove(i.address + "|");
             if (i.request) requesting.remove(i.friend, i);
             if (!i.incoming && invites.remove(i.friend, i)) say("Couldn't invite " + i.name + ": " + reason, true);
             close(i, reason);

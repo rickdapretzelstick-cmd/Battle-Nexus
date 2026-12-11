@@ -102,6 +102,8 @@ public final class BattleNexusClient implements ClientModInitializer {
                 ctx.client().execute(() -> P2PClient.onState(payload.json())));
         ClientPlayNetworking.registerGlobalReceiver(NexusPayloads.P2PSignRequest.TYPE, (payload, ctx) ->
                 ctx.client().execute(() -> P2PClient.onSignRequest(payload.requestId(), payload.data())));
+        ClientPlayNetworking.registerGlobalReceiver(NexusPayloads.TeamState.TYPE, (payload, ctx) ->
+                ctx.client().execute(() -> NexusScreen.setTeams(payload.json())));
         ClientPlayNetworking.registerGlobalReceiver(NexusPayloads.PcPage.TYPE, (payload, ctx) ->
                 ctx.client().execute(() -> NexusScreen.setPcPage(payload.json())));
         ClientPlayNetworking.registerGlobalReceiver(NexusPayloads.P2PReceipt.TYPE, (payload, ctx) ->
