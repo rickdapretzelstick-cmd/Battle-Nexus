@@ -276,7 +276,7 @@ public final class NexusScreen extends Screen {
         StringBuilder b = new StringBuilder(P2PClient.friendsReady() ? "r" : "-");
         for (var e : P2PClient.friends()) {
             JsonObject f = e.getAsJsonObject();
-            b.append(f.get("uuid").getAsString(), 0, 8).append(f.get("online").getAsBoolean() ? '+' : '-');
+            b.append(f.get("uuid").getAsString(), 0, 8).append(f.get("online").getAsBoolean() ? '+' : '-').append(f.has("request") ? "R" : "");
             if (f.has("invite")) b.append(f.getAsJsonObject("invite"));
         }
         JsonObject fm = P2PClient.friendMatch();
@@ -319,7 +319,14 @@ public final class NexusScreen extends Screen {
             case "DONE" -> current = 4;
             case "FAILED" -> {
                 failed = true;
-                current = peer.isEmpty() ? 1 : 2;
+                // The cross goes on the step it actually failed at.
+                current = switch (P2PClient.findFailedDuring()) {
+                    case "CONNECTING" -> 0;
+                    case "ACCOUNTS" -> 1;
+                    case "SIGNING" -> 3;
+                    case "BATTLE" -> 2;
+                    default -> peer.isEmpty() ? 1 : 2;
+                };
             }
             default -> { }
         }
@@ -449,6 +456,15 @@ public final class NexusScreen extends Screen {
             return;
         }
         UUID id = selectedFriend;
+        if (f.has("request")) {
+            button(853, 400, 1336, 450, "Add back", 0, () -> P2PClient.friendAction("addback", id))
+                    .skin("button_green", 12).labelScale(sc(20)).enabled(ready);
+            button(853, 464, 1336, 514, "Ignore", 0, () -> {
+                P2PClient.friendAction("ignore", id);
+                selectedFriend = null;
+            }).skin("button_red", 12).labelScale(sc(20)).enabled(ready);
+            return;
+        }
         boolean online = f.get("online").getAsBoolean();
         JsonObject inv = f.has("invite") ? f.getAsJsonObject("invite") : null;
         boolean incoming = inv != null && inv.get("incoming").getAsBoolean() && inv.get("ready").getAsBoolean();
@@ -494,7 +510,7 @@ public final class NexusScreen extends Screen {
         Ui.sprite(g, "field", mx(333), my(552), mx(740) - mx(333), my(594) - my(552));
         var friends = P2PClient.friends();
         int on = 0;
-        for (var e : friends) if (e.getAsJsonObject().get("online").getAsBoolean()) on++;
+        for (var e : friends) if (e.getAsJsonObject().get("online").getAsBoolean() && !e.getAsJsonObject().has("request")) on++;
         float hs = sc(22);
         Ui.text(g, font, P2PClient.friendsChecked() ? "Friends (" + on + " online)" : "Friends", mx(333), my(190) - Math.round(4 * hs), 0xFFFFFFFF, hs, true);
         String why = P2PClient.unavailable();
@@ -507,7 +523,7 @@ public final class NexusScreen extends Screen {
         }
         if (friends.isEmpty()) {
             List<net.minecraft.util.FormattedCharSequence> lines = font.split(Component.literal(
-                    "No friends yet: type a Minecraft name below and press +. They add you too, and you see each other online."), mx(800) - mx(345));
+                    "No friends yet: type a Minecraft name below and press +. They get a friend request to add you back, then you see each other online."), mx(800) - mx(345));
             for (int i = 0; i < lines.size(); i++) g.drawString(font, lines.get(i), mx(345), my(FRIEND_Y) + 4 + i * 10, M_MUTED, false);
         }
         friendScroll = Math.max(0, Math.min(friendScroll, Math.max(0, friends.size() - FRIEND_ROWS)));
@@ -527,7 +543,10 @@ public final class NexusScreen extends Screen {
             String st;
             int col;
             JsonObject inv = f.has("invite") ? f.getAsJsonObject("invite") : null;
-            if (inv != null && inv.get("incoming").getAsBoolean()) {
+            if (f.has("request")) {
+                st = "Wants to be friends";
+                col = Ui.GOLD;
+            } else if (inv != null && inv.get("incoming").getAsBoolean()) {
                 st = "Invites you · " + prettyFormat(inv.get("format").getAsString());
                 col = Ui.GOLD;
             } else if (inv != null) {
@@ -553,6 +572,20 @@ public final class NexusScreen extends Screen {
         }
         float ts = sc(24);
         Ui.text(g, font, f.get("name").getAsString(), mx(853), my(192) - Math.round(4 * ts), 0xFFFFFFFF, ts, true);
+        if (f.has("request")) {
+            float rs = sc(15);
+            List<net.minecraft.util.FormattedCharSequence> lines = font.split(Component.literal(
+                    "Wants to be friends: they added you. Add them back to see each other online and send battle invites."),
+                    (int) ((mx(1336) - mx(853)) / rs));
+            for (int i = 0; i < lines.size(); i++) {
+                g.pose().pushPose();
+                g.pose().translate(mx(853), my(222) + i * 10 * rs, 0);
+                g.pose().scale(rs, rs, 1f);
+                g.drawString(font, lines.get(i), 0, 0, M_MUTED, true);
+                g.pose().popPose();
+            }
+            return;
+        }
         boolean online = f.get("online").getAsBoolean();
         JsonObject inv = f.has("invite") ? f.getAsJsonObject("invite") : null;
         String line = online ? "Online" : "Offline: invites need them in a world with the mod";

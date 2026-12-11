@@ -91,6 +91,11 @@ public final class NetMatch implements PeerConnection.Listener, AccountBinding.L
 
     public Stage stage() { return stage; }
     public String failure() { return failure; }
+
+    private volatile Stage failedDuring;
+
+    /** The step the match was on when it failed, or null. */
+    public Stage failedDuring() { return failedDuring; }
     public MatchReceipt receipt() { return receipt; }
     public AccountBinding.PeerIdentity peer() { return peer; }
     public PeerConnection connection() { return conn; }
@@ -207,6 +212,7 @@ public final class NetMatch implements PeerConnection.Listener, AccountBinding.L
     private void fail(String reason) {
         if (stage == Stage.DONE || stage == Stage.FAILED) return;
         Stage was = stage;
+        failedDuring = was;
         stage = Stage.FAILED;
         failure = reason;
         BattleNexusMod.LOG.warn("[Battle Nexus] match {} failed during {}: {}", matchId, was, reason);

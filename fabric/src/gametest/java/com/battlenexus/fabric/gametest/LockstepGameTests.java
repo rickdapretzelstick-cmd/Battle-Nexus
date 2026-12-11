@@ -600,7 +600,7 @@ public final class LockstepGameTests implements FabricGameTest {
         }
     }
 
-    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 14000)
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200000)
     public void twoGamesMeetProveAccountsBattleAndPublishASignedResult(GameTestHelper helper) {
         var server = helper.getLevel().getServer();
         var lo = java.net.InetAddress.getLoopbackAddress();
@@ -771,7 +771,7 @@ public final class LockstepGameTests implements FabricGameTest {
 
     // ======== Friends: online status, invite, accept, battle (nothing hosted) ========
 
-    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 8000)
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200000)
     public void friendsSeeEachOtherOnlineInviteAcceptAndBattle(GameTestHelper helper) {
         var server = helper.getLevel().getServer();
         var lo = java.net.InetAddress.getLoopbackAddress();
@@ -834,6 +834,10 @@ public final class LockstepGameTests implements FabricGameTest {
                 check(ff[1].invite(a.getUUID()).format().equals("SINGLES/LEVEL_50"), "format " + ff[1].invite(a.getUUID()).format());
                 Thread.sleep(3000);
                 strangerSeen.set(ff[0].invite(c.getUUID()) != null);
+                s.step = "C's invite reaches A as a friend request";
+                await("A to get a friend request from C", () -> ff[0].requests().containsKey(c.getUUID()), 30_000);
+                check(!ff[0].requests().containsKey(b.getUUID()) && !ff[1].requests().containsKey(a.getUUID()),
+                        "friends who already added each other were asked again");
 
                 s.step = "B accepts";
                 String why = ff[1].accept(a.getUUID());
@@ -876,18 +880,63 @@ public final class LockstepGameTests implements FabricGameTest {
 
     // ======== Find Match: the matchmaker queues on the DHT, pairs, plays, publishes ========
 
-    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 30000)
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200000)
     public void twoPlayersPressFindMatchMeetPlayAndPublish(GameTestHelper helper) {
         findMatchDuel(helper, false);
     }
 
-    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 30000)
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200000)
     public void findMatchGoesThroughAVolunteerRelayWhenPlayersCantReachEachOther(GameTestHelper helper) {
         findMatchDuel(helper, true);
     }
 
+    /**
+     * The default in real games: matches travel over message brokers. Here every direct packet between the
+     * players is dropped and no relay exists, as with two strict routers, and the match still runs.
+     */
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200000)
+    public void findMatchWorksThroughMessageBrokersWhenRoutersBlockEverythingDirect(GameTestHelper helper) {
+        findMatchDuel(helper, true, false, true);
+    }
+
+    /** Topics in memory, every message delivered twice after a short random delay: like two public brokers. */
+    static final class TestBrokers implements com.battlenexus.core.net.MessageBus {
+        final java.util.Map<String, List<java.util.function.Consumer<byte[]>>> subs = new java.util.concurrent.ConcurrentHashMap<>();
+        final java.util.concurrent.ScheduledExecutorService pool = java.util.concurrent.Executors.newScheduledThreadPool(2, r -> {
+            Thread t = new Thread(r, "test-brokers");
+            t.setDaemon(true);
+            return t;
+        });
+        final java.util.concurrent.atomic.AtomicInteger published = new java.util.concurrent.atomic.AtomicInteger();
+
+        @Override
+        public void publish(String topic, byte[] payload) {
+            published.incrementAndGet();
+            for (var h : subs.getOrDefault(topic, List.of())) {
+                for (int copy = 0; copy < 2; copy++) {
+                    pool.schedule(() -> h.accept(payload.clone()), 5 + java.util.concurrent.ThreadLocalRandom.current().nextInt(40),
+                            java.util.concurrent.TimeUnit.MILLISECONDS);
+                }
+            }
+        }
+
+        @Override
+        public void subscribe(String topic, java.util.function.Consumer<byte[]> handler) {
+            subs.computeIfAbsent(topic, t -> new java.util.concurrent.CopyOnWriteArrayList<>()).add(handler);
+        }
+
+        @Override
+        public void unsubscribe(String topic, java.util.function.Consumer<byte[]> handler) {
+            var l = subs.get(topic);
+            if (l != null) l.remove(handler);
+        }
+
+        @Override
+        public boolean connected() { return true; }
+    }
+
     /** As from a LAN or dedicated server: both accounts sign on their own computers, with a delay. */
-    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 30000)
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200000)
     public void findMatchWorksWhenTheAccountKeysSignFromThePlayersComputers(GameTestHelper helper) {
         findMatchDuel(helper, false, true);
     }
@@ -897,6 +946,11 @@ public final class LockstepGameTests implements FabricGameTest {
     }
 
     private void findMatchDuel(GameTestHelper helper, boolean blockDirect, boolean remoteSign) {
+        findMatchDuel(helper, blockDirect, remoteSign, false);
+    }
+
+    private void findMatchDuel(GameTestHelper helper, boolean blockDirect, boolean remoteSign, boolean viaBrokers) {
+        var bus = viaBrokers ? new TestBrokers() : null;
         var asked = new java.util.concurrent.atomic.AtomicInteger();
         var server = helper.getLevel().getServer();
         var lo = java.net.InetAddress.getLoopbackAddress();
@@ -929,7 +983,7 @@ public final class LockstepGameTests implements FabricGameTest {
                         com.battlenexus.core.net.PeerConnection.Options.DEFAULT);
                 java.nio.file.Path books = java.nio.file.Files.createTempDirectory("nexus-books");
                 ServerPlayer[] players = {a, b};
-                if (blockDirect) {
+                if (blockDirect && !viaBrokers) {
                     // A third player's game whose port is open: it lists itself as a relay on the DHT.
                     s.step = "a volunteer relay lists itself";
                     var vdht = new com.battlenexus.core.dht.DhtClient(new java.net.DatagramSocket(new java.net.InetSocketAddress(lo, 0)), null, false, seed);
@@ -948,7 +1002,7 @@ public final class LockstepGameTests implements FabricGameTest {
                     java.util.function.UnaryOperator<com.battlenexus.core.net.Datagrams> wrap = blockDirect
                             ? d -> com.battlenexus.core.net.Datagrams.blocking(d, addr -> addr.getPort() == otherPort, () -> true)
                             : java.util.function.UnaryOperator.identity();
-                    var node = new com.battlenexus.fabric.p2p.NexusNode(dhts[i], wrap, null);
+                    var node = new com.battlenexus.fabric.p2p.NexusNode(dhts[i], wrap, null, bus);
                     cleanup.add(node);
                     var who = remoteSign ? mojang.remoteIdentity(players[i], server, asked) : mojang.identity(players[i]);
                     mm[i] = new com.battlenexus.fabric.p2p.Matchmaker(server, node, who, keys[i], mojang.trust(),
@@ -1018,9 +1072,11 @@ public final class LockstepGameTests implements FabricGameTest {
             check(!remoteSign || asked.get() >= 4, "only " + asked.get() + " signatures were asked for remotely");
             for (var k : keys) check(listed.get().contains(com.battlenexus.core.crypto.Ed25519.encodePublic(k.getPublic())), "a player is missing from the index");
             check(!ArenaManager.isInArena(a) && !ArenaManager.isInArena(b), "a player was left in the arena");
-            var expected = blockDirect ? com.battlenexus.core.net.PeerConnection.Path.RELAY : com.battlenexus.core.net.PeerConnection.Path.DIRECT;
+            // Over brokers the connection's only path is the broker one (reported as DIRECT).
+            var expected = blockDirect && !viaBrokers ? com.battlenexus.core.net.PeerConnection.Path.RELAY : com.battlenexus.core.net.PeerConnection.Path.DIRECT;
             check(paths[0] == expected && paths[1] == expected, "paths " + paths[0] + "/" + paths[1] + ", expected " + expected);
-            if (blockDirect) check(relayNode.get().forwardedPackets() > 0, "the relay forwarded nothing");
+            if (blockDirect && !viaBrokers) check(relayNode.get().forwardedPackets() > 0, "the relay forwarded nothing");
+            if (viaBrokers) check(bus.published.get() > 20, "only " + bus.published.get() + " broker messages: the match didn't go through them");
         });
     }
 

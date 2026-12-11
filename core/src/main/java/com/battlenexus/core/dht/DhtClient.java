@@ -146,6 +146,30 @@ public final class DhtClient implements AutoCloseable {
     /** Our address as other DHT nodes see it (public IP and NAT-mapped port), once known. */
     public InetSocketAddress externalAddress() { return externalAddress; }
 
+    private volatile int announcePort;
+
+    /**
+     * Announce this number as our port instead of the one routers show (0 = the router's port). When matches
+     * don't travel over this socket (they go through message brokers), the port is only a name: a fixed
+     * one keeps it the same for everyone, even behind routers that show a new port to every destination.
+     */
+    public void setAnnouncePort(int port) {
+        if (port < 0 || port > 65535) throw new IllegalArgumentException("port");
+        announcePort = port;
+    }
+
+    /** How other players see us in announce results: our public IP with the announced port. Null until known. */
+    public InetSocketAddress identity() {
+        InetSocketAddress ext = externalAddress;
+        if (ext == null || announcePort == 0) return ext;
+        return new InetSocketAddress(ext.getAddress(), announcePort);
+    }
+
+    /** Every public address DHT nodes have reported for us, with how many said so. Several ports for one IP = a NAT that maps per destination. */
+    public Map<InetSocketAddress, Integer> externalAddressVotes() {
+        synchronized (addressVotes) { return new java.util.HashMap<>(addressVotes); }
+    }
+
     public int knownNodes() {
         synchronized (known) { return known.size(); }
     }
@@ -194,6 +218,8 @@ public final class DhtClient implements AutoCloseable {
     public boolean isSelf(InetSocketAddress a) {
         if (a == null) return false;
         if (a.equals(externalAddress)) return true;
+        InetSocketAddress me = identity();
+        if (a.equals(me)) return true;
         return a.getPort() == socket.getLocalPort()
                 && (a.getAddress().isLoopbackAddress() || a.getAddress().isAnyLocalAddress());
     }
@@ -226,7 +252,8 @@ public final class DhtClient implements AutoCloseable {
 
     /**
      * Announces this socket's port under {@code infohash}: looks up the closest nodes, then asks each to
-     * store us. Uses implied_port, so nodes record the port they see (the NAT mapping), not our local one.
+     * store us. Uses implied_port, so nodes record the port they see (the NAT mapping), not our local one,
+     * unless {@link #setAnnouncePort} set a fixed port.
      */
     public AnnounceResult announce(byte[] infohash, Duration budget) {
         long start = System.nanoTime();
@@ -234,8 +261,9 @@ public final class DhtClient implements AutoCloseable {
         Map<InetSocketAddress, byte[]> tokens = lastTokens.getOrDefault(HexFormat.of().formatHex(infohash), Map.of());
         Map<String, Object> args = new HashMap<>();
         args.put("info_hash", infohash);
-        args.put("port", (long) socket.getLocalPort());
-        args.put("implied_port", 1L);
+        int fixed = announcePort;
+        args.put("port", (long) (fixed != 0 ? fixed : socket.getLocalPort()));
+        args.put("implied_port", fixed != 0 ? 0L : 1L);
         int ok = storeOnClosest("announce_peer", args, lookup.closest(), tokens, budget, start);
         log.accept("announce " + HexFormat.of().formatHex(infohash, 0, 4) + ": stored on " + ok);
         return new AnnounceResult(lookup, ok);
@@ -380,7 +408,8 @@ public final class DhtClient implements AutoCloseable {
 
     private static final class Lookup {
         List<Node> closest = List.of();
-        Map<InetSocketAddress, byte[]> tokens = new HashMap<>();
+        // Late answers keep arriving on the network thread while an announce reads these.
+        Map<InetSocketAddress, byte[]> tokens = new ConcurrentHashMap<>();
         int queried, responded;
     }
 

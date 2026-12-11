@@ -30,6 +30,9 @@ test {
     useJUnitPlatform()
     // -PrealDht=true runs the test that talks to the public BitTorrent DHT (needs internet).
     systemProperty 'nexus.realDht', findProperty('realDht') ?: 'false'
+    systemProperty 'nexus.brokerProbe', findProperty('brokerProbe') ?: 'false'
+    systemProperty 'nexus.brokerCandidates', findProperty('brokerCandidates') ?: ''
+    if (findProperty('brokerProbe') == 'true') outputs.upToDateWhen { false }
     if (findProperty('realDht') == 'true') outputs.upToDateWhen { false }
     testLogging { events 'passed', 'failed', 'skipped'; exceptionFormat 'full' }
 }

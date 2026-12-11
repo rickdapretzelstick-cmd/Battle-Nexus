@@ -235,6 +235,9 @@ public final class P2PClient {
     public static String findStatus() { return str(find(), "status"); }
     /** NetMatch stage name, or "". */
     public static String findStage() { return str(find(), "stage"); }
+
+    /** The step a failed match was on (CONNECTING, ACCOUNTS, BATTLE, SIGNING), or empty. */
+    public static String findFailedDuring() { return str(find(), "failedDuring"); }
     public static String findPeer() { return str(find(), "peer"); }
     public static boolean published() { return find().has("published") && find().get("published").getAsBoolean(); }
 
@@ -260,9 +263,19 @@ public final class P2PClient {
         return s != null && s.has("history") ? s.getAsJsonArray("history") : new JsonArray();
     }
 
+    /** Friend requests first (marked "request": they added you), then the friends list. */
     public static JsonArray friends() {
         JsonObject s = state;
-        return s != null && s.has("friends") ? s.getAsJsonArray("friends") : new JsonArray();
+        JsonArray out = new JsonArray();
+        if (s == null) return out;
+        if (s.has("requests")) for (var e : s.getAsJsonArray("requests")) {
+            JsonObject r = e.getAsJsonObject().deepCopy();
+            r.addProperty("online", false);
+            r.addProperty("request", true);
+            out.add(r);
+        }
+        if (s.has("friends")) out.addAll(s.getAsJsonArray("friends"));
+        return out;
     }
 
     public static boolean friendsReady() { return state != null && state.has("friends"); }

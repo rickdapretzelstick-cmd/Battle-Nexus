@@ -2,7 +2,10 @@ package com.battlenexus.fabric.p2p;
 
 import com.battlenexus.core.dht.DhtClient;
 import com.battlenexus.core.dht.Relays;
+import com.battlenexus.core.net.BrokerDatagrams;
+import com.battlenexus.core.net.BrokerSet;
 import com.battlenexus.core.net.Datagrams;
+import com.battlenexus.core.net.MessageBus;
 import com.battlenexus.core.net.PeerMux;
 import com.battlenexus.core.net.RelayNode;
 import com.battlenexus.fabric.BattleNexusMod;
@@ -32,6 +35,9 @@ import java.util.function.UnaryOperator;
  * open to the internet) it lists itself as a relay and forwards encrypted packets for players who can't
  * reach each other: a few kilobytes per battle, at most {@link #RELAY_LIMITS} at once. Games behind a
  * closed NAT never become relays.
+ *
+ * <p>Matches and friend invites travel over public message brokers by default ({@link BrokerSet}): both
+ * games only connect out to them, so it works however strict the routers are. The DHT still finds players.
  */
 public final class NexusNode implements AutoCloseable {
     public static final RelayNode.Limits RELAY_LIMITS = new RelayNode.Limits(32, 4L << 20, 30_000);
@@ -43,14 +49,44 @@ public final class NexusNode implements AutoCloseable {
     /** Background work: searches, publishing, republishing. */
     public final ScheduledExecutorService work;
     private volatile boolean listedAsRelay;
+    private final BrokerDatagrams brokerIo;
+    private final PeerMux brokerMux;
+
+    /** True when matches and invites travel over message brokers (works through any router). */
+    public boolean viaBrokers() { return brokerMux != null; }
+
+    /** What match and invite connections are made on. */
+    public PeerMux matchMux() { return brokerMux != null ? brokerMux : mux; }
+
+    /** The address to give a connection to {@code peer} (over brokers it only names them). */
+    public java.net.InetSocketAddress addressFor(java.net.InetSocketAddress peer) {
+        return brokerMux != null ? peer : route(peer);
+    }
 
     /**
      * @param wrap  wraps the socket's game traffic (tests use it to block paths); identity in real use
      * @param relay a relay to serve, or null
      */
     public NexusNode(DhtClient dht, UnaryOperator<Datagrams> wrap, RelayNode relay) {
+        this(dht, wrap, relay, null);
+    }
+
+    /**
+     * @param bus message brokers to carry matches and invites over, or null to send them straight over UDP.
+     *            Over brokers the DHT announces a fixed port, so match ids agree even behind routers that
+     *            show a new port to every destination.
+     */
+    public NexusNode(DhtClient dht, UnaryOperator<Datagrams> wrap, RelayNode relay, MessageBus bus) {
         this.dht = dht;
         this.mux = new PeerMux(wrap.apply(dht.datagrams()));
+        if (bus != null) {
+            brokerIo = new BrokerDatagrams(bus);
+            brokerMux = new PeerMux(brokerIo);
+            dht.setAnnouncePort(1024 + new java.security.SecureRandom().nextInt(64511));
+        } else {
+            brokerIo = null;
+            brokerMux = null;
+        }
         this.relay = relay;
         if (relay != null) mux.serveRelay(relay);
         this.work = Executors.newScheduledThreadPool(2, r -> {
@@ -80,7 +116,41 @@ public final class NexusNode implements AutoCloseable {
 
     /** A node of its own for a second player on the same server: it reads the DHT but doesn't serve or relay. */
     public static NexusNode open() throws SocketException {
-        return new NexusNode(new DhtClient(new DatagramSocket(0), null, true, DhtClient.PUBLIC_BOOTSTRAP));
+        return new NexusNode(new DhtClient(new DatagramSocket(0), null, true, DhtClient.PUBLIC_BOOTSTRAP),
+                UnaryOperator.identity(), null, brokers());
+    }
+
+    private static BrokerSet brokers;
+
+    /**
+     * The public message brokers this game connects to (one set for every player in it), or null when
+     * {@code "connectVia": "direct"} in config/battle_nexus.json. {@code "brokers": [...]} replaces the list.
+     */
+    static synchronized BrokerSet brokers() {
+        JsonObject o = config();
+        if (o.has("connectVia") && "direct".equalsIgnoreCase(o.get("connectVia").getAsString())) return null;
+        if (brokers == null) {
+            java.util.List<String> list = new java.util.ArrayList<>();
+            if (o.has("brokers") && o.get("brokers").isJsonArray()) o.getAsJsonArray("brokers").forEach(e -> list.add(e.getAsString()));
+            brokers = new BrokerSet(list.isEmpty() ? BrokerSet.PUBLIC : list);
+            brokers.setLog(s -> BattleNexusMod.LOG.info("[Battle Nexus] broker {}", s));
+        }
+        return brokers;
+    }
+
+    /** How many brokers are connected (for the screen), or -1 when matches go straight over UDP. */
+    public static synchronized int brokersUp() {
+        return brokers == null ? -1 : brokers.connectedCount();
+    }
+
+    private static JsonObject config() {
+        Path cfg = FabricLoader.getInstance().getConfigDir().resolve("battle_nexus.json");
+        try {
+            if (!Files.exists(cfg)) return new JsonObject();
+            return JsonParser.parseString(Files.readString(cfg, StandardCharsets.UTF_8)).getAsJsonObject();
+        } catch (Exception e) {
+            return new JsonObject();
+        }
     }
 
     public NexusNode(DhtClient dht) {
@@ -116,7 +186,7 @@ public final class NexusNode implements AutoCloseable {
         if (shared == null) {
             boolean relay = relayForOthers();
             DhtClient dht = new DhtClient(new DatagramSocket(0), null, !relay, DhtClient.PUBLIC_BOOTSTRAP);
-            shared = new NexusNode(dht, UnaryOperator.identity(), relay ? new RelayNode(RELAY_LIMITS) : null);
+            shared = new NexusNode(dht, UnaryOperator.identity(), relay ? new RelayNode(RELAY_LIMITS) : null, brokers());
             if (relay) shared.volunteer(Duration.ofSeconds(6));
         }
         return shared;
@@ -144,6 +214,8 @@ public final class NexusNode implements AutoCloseable {
     public void close() {
         OPEN.remove(this);
         work.shutdownNow();
+        if (brokerMux != null) brokerMux.close();
+        if (brokerIo != null) brokerIo.close();
         mux.close();
         dht.close();
     }

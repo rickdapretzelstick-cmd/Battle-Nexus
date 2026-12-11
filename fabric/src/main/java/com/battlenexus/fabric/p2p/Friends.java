@@ -72,12 +72,21 @@ public final class Friends {
         volatile String format = "";
         volatile String nonce;
         volatile boolean bound, answered;
+        /** Only a friend request ("add me back"), not a battle invite. */
+        final boolean request;
+        /** Incoming from an account that isn't on our list: only a friend request can come of it. */
+        volatile boolean stranger;
         InetSocketAddress relay;
         PeerConnection conn;
         AccountBinding binding;
 
         Invite(boolean incoming, UUID friend, String name, InetSocketAddress address, InetSocketAddress self) {
+            this(incoming, friend, name, address, self, false);
+        }
+
+        Invite(boolean incoming, UUID friend, String name, InetSocketAddress address, InetSocketAddress self, boolean request) {
             this.incoming = incoming;
+            this.request = request;
             this.friend = friend;
             this.name = name;
             this.address = address;
@@ -109,6 +118,12 @@ public final class Friends {
     /** Incoming connections whose account isn't proven yet. */
     private final List<Invite> pending = new CopyOnWriteArrayList<>();
     private final Map<InetSocketAddress, Long> handled = new ConcurrentHashMap<>();
+    /** Friend requests to us, by account: name. */
+    private final Map<UUID, String> requests = new ConcurrentHashMap<>();
+    private final java.util.Set<UUID> ignored = ConcurrentHashMap.newKeySet();
+    /** Our friend requests on their way, by friend; and who has had one this session. */
+    private final Map<UUID, Invite> requesting = new ConcurrentHashMap<>();
+    private final java.util.Set<UUID> requested = ConcurrentHashMap.newKeySet();
     private volatile NetMatch match;
     private volatile UUID matchFriend;
     private volatile String status = "";
@@ -175,6 +190,8 @@ public final class Friends {
     public NetMatch match() { return match; }
     public UUID matchFriend() { return matchFriend; }
     public String status() { return status; }
+    /** Accounts asking to be friends (they added us; we haven't added them): account to name. */
+    public Map<UUID, String> requests() { return Map.copyOf(requests); }
     public boolean statusError() { return statusError; }
 
     // ---- the list ----
@@ -212,6 +229,21 @@ public final class Friends {
         return null;
     }
 
+    /** Adds the account that sent us a friend request. Why not, or null. */
+    public String acceptRequest(UUID uuid) {
+        String name = requests.remove(uuid);
+        if (name == null) return "There's no friend request from them.";
+        String why = add(uuid, name);
+        if (why == null) say(name + " is now on your friends list.", false);
+        return why;
+    }
+
+    /** Hides a friend request until the game restarts. */
+    public void ignoreRequest(UUID uuid) {
+        requests.remove(uuid);
+        ignored.add(uuid);
+    }
+
     public void remove(UUID uuid) {
         friends.removeIf(f -> f.uuid().equals(uuid));
         online.remove(uuid);
@@ -236,6 +268,8 @@ public final class Friends {
         loop = null;
         for (Invite i : invites.values()) close(i, "the game closed");
         for (Invite i : pending) close(i, "the game closed");
+        for (Invite i : requesting.values()) close(i, "the game closed");
+        requesting.clear();
         invites.clear();
         pending.clear();
         NetMatch m = match;
@@ -246,7 +280,7 @@ public final class Friends {
         try {
             cycle();
         } catch (Throwable t) {
-            BattleNexusMod.LOG.warn("[Battle Nexus] friends check failed: {}", t.toString());
+            BattleNexusMod.LOG.warn("[Battle Nexus] friends check failed", t);
         }
     }
 
@@ -255,7 +289,7 @@ public final class Friends {
         long now = System.currentTimeMillis();
         long window = Rendezvous.window(now);
         dht.announce(FriendKeys.presence(me.uuid(), window), settings.lookup());
-        InetSocketAddress self = dht.externalAddress();
+        InetSocketAddress self = dht.identity();
 
         for (Friend f : friends) {
             InetSocketAddress at = null;
@@ -270,6 +304,27 @@ public final class Friends {
             }
         }
         checkedOnce = true;
+
+        // A friend request to each friend who's online, once per session: if they haven't added us yet,
+        // their game shows it so they can add us back.
+        if (self != null) {
+            for (Friend f : friends) {
+                InetSocketAddress at = online.get(f.uuid());
+                if (at == null || requested.contains(f.uuid()) || invites.containsKey(f.uuid()) || hasInviteAt(at)) continue;
+                requested.add(f.uuid());
+                Invite r = new Invite(false, f.uuid(), f.name(), at, self, true);
+                requesting.put(f.uuid(), r);
+                connect(r, self);
+            }
+        }
+        for (Invite r : List.copyOf(requesting.values())) {
+            if (now - r.started > settings.answerMs()) {
+                close(r, "no answer");
+                requesting.remove(r.friend, r);
+            } else if (!r.bound) {
+                dht.announce(FriendKeys.inbox(r.friend, window), settings.lookup());
+            }
+        }
 
         // Keep outgoing invites findable until they're answered; drop the unanswered ones.
         for (Invite i : List.copyOf(invites.values())) {
@@ -298,6 +353,7 @@ public final class Friends {
     private boolean hasInviteAt(InetSocketAddress a) {
         for (Invite i : invites.values()) if (i.address.equals(a)) return true;
         for (Invite i : pending) if (i.address.equals(a)) return true;
+        for (Invite i : requesting.values()) if (i.address.equals(a)) return true;
         return false;
     }
 
@@ -306,13 +362,15 @@ public final class Friends {
     /** Invites an online friend. Any thread. Why not, or null. */
     public String invite(UUID friend, MatchRules.GameType type, MatchRules.LevelRule levels) {
         InetSocketAddress at = online.get(friend);
-        InetSocketAddress self = node.dht.externalAddress();
+        InetSocketAddress self = node.dht.identity();
         if (!isFriend(friend)) return "Not on your friends list.";
         if (at == null) return "They're not online.";
         if (self == null) return "Still finding your public address: try again in a few seconds.";
         if (match != null && match.stage() != NetMatch.Stage.DONE && match.stage() != NetMatch.Stage.FAILED) return "You're already in a battle.";
         Invite old = invites.get(friend);
         if (old != null) return old.incoming ? "They already invited you: press Accept." : "Already invited.";
+        Invite req = requesting.remove(friend);
+        if (req != null) close(req, "an invite replaces the friend request"); // one connection per pair
         String name = friends.stream().filter(f -> f.uuid().equals(friend)).map(Friend::name).findFirst().orElse("?");
         Invite i = new Invite(false, friend, name, at, self);
         i.format = type.name() + "/" + levels.name();
@@ -363,9 +421,9 @@ public final class Friends {
     }
 
     private void connect(Invite i, InetSocketAddress self) {
-        i.relay = Relays.choose(i.inviteId, Relays.find(node.dht, settings.lookup()), List.of(self, i.address));
+        i.relay = node.viaBrokers() ? null : Relays.choose(i.inviteId, Relays.find(node.dht, settings.lookup()), List.of(self, i.address));
         synchronized (i) {
-            i.conn = node.mux.connect(PeerMux.pairId(i.inviteId), node.route(i.address), i.relay, settings.inviteOptions(), new InviteListener(i));
+            i.conn = node.matchMux().connect(PeerMux.pairId(i.inviteId), node.addressFor(i.address), i.relay, settings.inviteOptions(), new InviteListener(i));
         }
     }
 
@@ -401,6 +459,17 @@ public final class Friends {
                 }
             }
             if (!i.bound) return; // nothing counts before both accounts are proven
+            if (t.equals("friend-request") || (i.stranger && t.equals("friend-invite"))) {
+                // They added us. A battle invite from someone not on our list never shows: it asks to be friends instead.
+                if (!isFriend(i.friend) && !ignored.contains(i.friend) && requests.putIfAbsent(i.friend, i.name) == null) {
+                    tell(Component.literal("[Battle Nexus] " + i.name + " wants to be friends. Press N, Play tab, to add them back.")
+                            .withStyle(ChatFormatting.AQUA));
+                }
+                pending.remove(i);
+                if (i.incoming) close(i, "friend request delivered");
+                return;
+            }
+            if (i.stranger) return;
             switch (t) {
                 case "friend-invite" -> {
                     if (!i.incoming || !o.has("format") || !o.has("nonce")) return;
@@ -430,21 +499,35 @@ public final class Friends {
         @Override
         public void onClosed(String reason, boolean byPeer) {
             pending.remove(i);
+            // An old inbox entry (a finished friend request, say) must not stop us answering a real invite from there.
+            if (i.incoming) handled.remove(i.address);
+            if (i.request) {
+                requesting.remove(i.friend, i);
+                return;
+            }
             if (!i.answered && i.friend != null && invites.remove(i.friend, i) && !i.incoming) {
-                say("The invite to " + i.name + " ended: " + reason, true);
+                if (reason.contains("friend request")) say(i.name + " hasn't added you back yet: they got a friend request from you.", true);
+                else say("The invite to " + i.name + " ended: " + reason, true);
             }
         }
 
         @Override
         public void onBound(AccountBinding.PeerIdentity peer) {
-            if (i.incoming && !isFriend(peer.uuid())) {
-                close(i, "not on their friends list");
-                pending.remove(i);
-                return;
-            }
             i.friend = peer.uuid();
             i.name = peer.name();
+            i.stranger = i.incoming && !isFriend(peer.uuid()); // can still deliver a friend request
             i.bound = true;
+            if (i.request) {
+                JsonObject o = new JsonObject();
+                o.addProperty("t", "friend-request");
+                o.addProperty("name", me.name());
+                i.conn.send(o.toString());
+                node.work.schedule(() -> {
+                    close(i, "friend request sent");
+                    requesting.remove(i.friend, i);
+                }, 3, TimeUnit.SECONDS);
+                return;
+            }
             if (!i.incoming) {
                 JsonObject o = new JsonObject();
                 o.addProperty("t", "friend-invite");
@@ -458,6 +541,8 @@ public final class Friends {
         @Override
         public void onFailed(String reason, boolean byPeer) {
             pending.remove(i);
+            if (i.incoming) handled.remove(i.address);
+            if (i.request) requesting.remove(i.friend, i);
             if (!i.incoming && invites.remove(i.friend, i)) say("Couldn't invite " + i.name + ": " + reason, true);
             close(i, reason);
         }
@@ -485,7 +570,7 @@ public final class Friends {
                 say(problem, true);
                 return;
             }
-            match = NetMatch.start(server, p, matchId, i.friend, type, levels, me, installB64, trust, node.mux, node.route(i.address), i.relay,
+            match = NetMatch.start(server, p, matchId, i.friend, type, levels, me, installB64, trust, node.matchMux(), node.addressFor(i.address), i.relay,
                     settings.matchOptions(), r -> { });
             BattleNexusMod.LOG.info("[Battle Nexus] friend battle with {} ({}) starting, match {}", i.name, i.friend, matchId);
         });

@@ -185,6 +185,8 @@ public final class P2PSessions {
                 case "cancel" -> s.friends.cancel(UUID.fromString(o.get("uuid").getAsString()));
                 case "decline" -> s.friends.decline(UUID.fromString(o.get("uuid").getAsString()));
                 case "remove" -> s.friends.remove(UUID.fromString(o.get("uuid").getAsString()));
+                case "addback" -> notice(s, s.friends.acceptRequest(UUID.fromString(o.get("uuid").getAsString())));
+                case "ignore" -> s.friends.ignoreRequest(UUID.fromString(o.get("uuid").getAsString()));
                 case "accept" -> {
                     UUID f = UUID.fromString(o.get("uuid").getAsString());
                     // accept() asks the server thread whether a battle can start: answer off it.
@@ -286,6 +288,7 @@ public final class P2PSessions {
         NetMatch match = m.match();
         if (match != null) {
             find.addProperty("stage", match.stage().name());
+            if (match.failedDuring() != null) find.addProperty("failedDuring", match.failedDuring().name());
             if (match.peer() != null) find.addProperty("peer", match.peer().name());
         }
         o.add("find", find);
@@ -344,6 +347,14 @@ public final class P2PSessions {
             list.add(e);
         }
         o.add("friends", list);
+        JsonArray reqs = new JsonArray();
+        f.requests().forEach((uuid, name) -> {
+            JsonObject e = new JsonObject();
+            e.addProperty("uuid", uuid.toString());
+            e.addProperty("name", name);
+            reqs.add(e);
+        });
+        o.add("requests", reqs);
         o.addProperty("friendsChecked", f.checked());
         o.addProperty("friendStatus", f.status());
         o.addProperty("friendStatusError", f.statusError());

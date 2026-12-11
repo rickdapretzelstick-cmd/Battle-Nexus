@@ -160,7 +160,7 @@ public final class Matchmaker {
             long window = Rendezvous.window(now);
             byte[] key = Rendezvous.queueKey(format, LockstepService.fingerprint(), window);
             dht.announce(key, settings.lookup());
-            InetSocketAddress self = dht.externalAddress();
+            InetSocketAddress self = dht.identity();
             if (self == null) {
                 status = "Finding your public address…";
                 Thread.sleep(settings.roundMs());
@@ -183,12 +183,12 @@ public final class Matchmaker {
             UUID matchId = matchId(self, partner, window);
             // A volunteer relay, in case our routers won't let us reach each other directly. Both sides
             // pick the same one from the DHT's list without talking.
-            InetSocketAddress relay = Relays.choose(matchId.toString(), Relays.find(dht, settings.lookup()), List.of(self, partner));
+            InetSocketAddress relay = node.viaBrokers() ? null : Relays.choose(matchId.toString(), Relays.find(dht, settings.lookup()), List.of(self, partner));
             NetMatch m = onServer(() -> {
                 ServerPlayer p = server.getPlayerList().getPlayer(playerId);
                 if (p == null || stopRequested) return null;
                 if (LockstepService.problem(p, type) != null) return null;
-                return NetMatch.start(server, p, matchId, null, type, levels, me, installB64, trust, node.mux, node.route(partner), relay,
+                return NetMatch.start(server, p, matchId, null, type, levels, me, installB64, trust, node.matchMux(), node.addressFor(partner), relay,
                         settings.options(), r -> { });
             });
             if (m == null) {
