@@ -353,6 +353,7 @@ public final class LockstepBattle implements LockstepPeer.Listener {
         npc.setYHeadRot(yaw);
         npc.setCustomName(Component.literal(name));
         if (!level.addFreshEntity(npc)) return null;
+        com.battlenexus.fabric.arena.FaceForward.hold(npc, yaw);
         OpponentSkins.apply(level.getServer(), npc, name);
         return npc;
     }

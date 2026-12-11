@@ -222,7 +222,9 @@ public final class PracticeService {
         npc.setLeashable(false);
         npc.setYHeadRot(yaw);
         npc.setCustomName(Component.literal(trainer.name()));
-        return level.addFreshEntity(npc) ? npc : null;
+        if (!level.addFreshEntity(npc)) return null;
+        com.battlenexus.fabric.arena.FaceForward.hold(npc, yaw);
+        return npc;
     }
 
     private static void status(ServerPlayer p, String trainer) {
