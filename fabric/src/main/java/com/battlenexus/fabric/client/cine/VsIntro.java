@@ -136,13 +136,13 @@ public final class VsIntro {
         g.flush();
         // Everything from here sits in front of the 3D models.
         g.pose().pushPose();
-        g.pose().translate(0, 0, 600);
+        g.pose().translate(0, 0, 900);
 
         // Names under each trainer.
         if (t > 0.7) {
             float na = (float) clamp01((t - 0.7) / 0.3) * alpha;
-            nameplate(g, font, me, w * 0.24f + leftOff, h * 0.86f + sy, MY_LIGHT, na);
-            nameplate(g, font, them, w * 0.76f + rightOff, h * 0.86f + sy, TH_LIGHT, na);
+            nameplate(g, font, me, w * 0.29f + leftOff, h * 0.86f + sy, MY_LIGHT, na);
+            nameplate(g, font, them, w * 0.71f + rightOff, h * 0.86f + sy, TH_LIGHT, na);
         }
 
         // The slash ignites at 0.55 s.
@@ -173,14 +173,21 @@ public final class VsIntro {
 
     private static void drawSide(GuiGraphics g, Side s, boolean left, float cx, int h, double rise, float pt, float alpha) {
         if (s == null || alpha < 0.05f) return;
-        // Partner: about 1.6x the trainer, behind and above, turned toward the middle.
+        int w = g.guiWidth();
+        float out = left ? -1 : 1; // toward this side's screen edge
+        // Side by side, never on top of each other: the trainer toward the slash, the partner beside them
+        // toward the edge, standing on the same line, a little bigger and a step back.
+        float trainerX = cx - out * w * 0.05f;
+        float partnerX = cx + out * w * 0.12f;
+        g.flush(); // the halves and lines are down before any model
         if (s.partner() != null) {
-            float ph = h * 0.62f;
+            float ph = h * 0.50f;
             float scale = (float) ((0.85 + 0.15 * rise) * ph / 33f);
-            float px = cx + (left ? -h * 0.10f : h * 0.10f);
-            float py = h * 0.12f - (float) ((1 - rise) * h * 0.06);
+            float py = h * 0.24f - (float) ((1 - rise) * h * 0.05);
             g.pose().pushPose();
-            g.pose().translate(px, py, 100);
+            // Well in front of the coloured halves (a big model is deep: at +100 its back half sank behind them
+            // and came out black), but behind the trainer.
+            g.pose().translate(partnerX, py, 250);
             g.pose().scale(scale, scale, scale);
             Quaternionf rot = new Quaternionf().rotationXYZ((float) Math.toRadians(13), (float) Math.toRadians(left ? 325 : 35), 0);
             try {
@@ -197,7 +204,7 @@ public final class VsIntro {
             float th = h * 0.42f;
             float scale = th / Math.max(0.5f, le.getBbHeight());
             float ty = h * 0.80f;
-            trainer(g, le, cx, ty, scale, left ? 155f : 205f);
+            trainer(g, le, trainerX, ty, scale, left ? 155f : 205f);
         }
     }
 
@@ -214,7 +221,7 @@ public final class VsIntro {
             Quaternionf cam = new Quaternionf().rotateX((float) Math.toRadians(-6));
             pose.mul(cam);
             g.pose().pushPose();
-            g.pose().translate(0, 0, 150);
+            g.pose().translate(0, 0, 450);
             InventoryScreen.renderEntityInInventory(g, x, y, scale, new Vector3f(0, 0, 0), pose, cam, e);
             g.pose().popPose();
         } catch (RuntimeException ignored) {
