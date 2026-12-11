@@ -57,6 +57,14 @@ public final class NetMatch implements PeerConnection.Listener, AccountBinding.L
     private ReceiptExchange receipts;
     private volatile MatchReceipt receipt;
     private final List<JsonObject> heldBind = new ArrayList<>(), heldReceipt = new ArrayList<>();
+    /**
+     * Battle messages that came while our side was still checking their account. The other game may prove
+     * ours a moment sooner and open the battle straight away (a remote signature, a relay hop): its opening
+     * message must wait here, not be lost, or the handshake never completes. Played once their account is
+     * proven; thrown away if it never is.
+     */
+    private final List<String> heldBattle = new ArrayList<>();
+    private static final int MAX_HELD_BATTLE = 64;
 
     private NetMatch(MinecraftServer server, UUID player, UUID matchId, UUID expectedPeer, MatchRules.GameType type,
                      MatchRules.LevelRule levels, LocalIdentity me, String installKey, MojangTrust trust, Consumer<MatchReceipt> onReceipt) {
@@ -148,8 +156,11 @@ public final class NetMatch implements PeerConnection.Listener, AccountBinding.L
             if (receipts == null) heldReceipt.add(o); else receipts.receive(o);
         } else if (stage == Stage.BATTLE || stage == Stage.SIGNING) {
             LockstepService.receive(server, player, message);
+        } else if (stage == Stage.CONNECTING || stage == Stage.ACCOUNTS) {
+            // Not played until their account is proven (onBound); nothing is played with an unknown account.
+            if (heldBattle.size() >= MAX_HELD_BATTLE) fail("the other game sent too much before its account was proven");
+            else heldBattle.add(message);
         }
-        // Battle messages before the accounts are proven are dropped: nothing is played with an unknown account.
     }
 
     // ---- accounts ----
@@ -169,7 +180,15 @@ public final class NetMatch implements PeerConnection.Listener, AccountBinding.L
         }
         stage = Stage.BATTLE;
         LockstepBattle battle = LockstepService.sessionOf(player);
-        if (battle != null) battle.setOnAgreed(this::onAgreed);
+        if (battle != null) {
+            battle.setOnAgreed(this::onAgreed);
+            // Ended without both games agreeing on a result (called off, timed out): the match is over.
+            battle.setOnClosed(b -> {
+                if (stage == Stage.BATTLE) fail(b.abortReason() != null ? b.abortReason() : "the battle ended without a result both games agree on");
+            });
+        }
+        for (String held : heldBattle) LockstepService.receive(server, player, held);
+        heldBattle.clear();
         BattleNexusMod.LOG.info("[Battle Nexus] match {}: playing {} ({}), account proven", matchId, who.name(), who.uuid());
     }
 

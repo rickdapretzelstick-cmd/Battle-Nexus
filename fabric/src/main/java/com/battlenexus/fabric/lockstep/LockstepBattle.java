@@ -81,6 +81,10 @@ public final class LockstepBattle implements LockstepPeer.Listener {
     private String localFinalState, peerFinalState;
     private int finalTurns;
     private Consumer<LockstepBattle> onAgreed = b -> { };
+    private Consumer<LockstepBattle> onClosed = b -> { };
+    /** The handshake (hellos and the seed) must finish within this; a lost message can't hang a match forever. */
+    static final int HANDSHAKE_TIMEOUT_TICKS = 20 * 60;
+    private final int createdTick;
     private boolean disagreed;
     private List<String> finalLog;
     private int choicesSent, choicesApplied;
@@ -95,6 +99,7 @@ public final class LockstepBattle implements LockstepPeer.Listener {
         this.levels = levels;
         this.localTeam = team;
         this.peer = new LockstepPeer(matchId, local, peerId, send, this);
+        this.createdTick = server.getTickCount();
     }
 
     void begin(ServerPlayer player) {
@@ -259,6 +264,10 @@ public final class LockstepBattle implements LockstepPeer.Listener {
     }
 
     void tick() {
+        if (phase == Phase.HANDSHAKE && server.getTickCount() - createdTick > HANDSHAKE_TIMEOUT_TICKS) {
+            abort("the other game didn't finish starting the battle within a minute");
+            return;
+        }
         if (phase != Phase.RUNNING) return;
         applyRemoteChoice();
         if (revealWaitStart >= 0 && peer.hasPendingReveal() && server.getTickCount() - revealWaitStart > REVEAL_WAIT_TICKS) {
@@ -314,6 +323,11 @@ public final class LockstepBattle implements LockstepPeer.Listener {
         }
         phase = Phase.CLOSED;
         LockstepService.forget(this);
+        try {
+            onClosed.accept(this);
+        } catch (RuntimeException e) {
+            BattleNexusMod.LOG.warn("[Battle Nexus] lockstep match {}: close hook failed", matchId, e);
+        }
         if (battle != null) {
             if (!battle.getEnded()) {
                 try { battle.stop(); } catch (RuntimeException ignored) { }
@@ -382,5 +396,8 @@ public final class LockstepBattle implements LockstepPeer.Listener {
 
     /** Called once both games reported the same winner and final state (e.g. to get the result signed). */
     public void setOnAgreed(Consumer<LockstepBattle> hook) { this.onAgreed = hook == null ? b -> { } : hook; }
+
+    /** Called once when the session closes, whatever the reason (after onAgreed, if the games agreed). */
+    public void setOnClosed(Consumer<LockstepBattle> hook) { this.onClosed = hook == null ? b -> { } : hook; }
     PlayerBattleActor localActor() { return localActor; }
 }

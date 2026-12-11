@@ -66,7 +66,9 @@ public final class Friends {
         public volatile boolean incoming;
         final String inviteId;
         final InetSocketAddress address;
-        final long started = System.currentTimeMillis();
+        volatile long started = System.currentTimeMillis();
+        /** When both accounts were proven (0 before). */
+        volatile long boundAt;
         final List<JsonObject> held = new ArrayList<>();
         volatile UUID friend;
         volatile String name;
@@ -518,9 +520,44 @@ public final class Friends {
         if (match != null && match.stage() != NetMatch.Stage.DONE && match.stage() != NetMatch.Stage.FAILED) return "You're already in a battle.";
         Invite old = invites.get(friend);
         if (old != null) return old.incoming ? "They already invited you: press Accept." : "Already invited.";
-        for (Invite p : pending) {
-            // Their invite is on its way (accounts proven, the invite itself not here yet).
-            if (p.address.equals(at) && p.bound && !p.request && !p.stranger) return "They're inviting you right now: their invite shows in a moment.";
+        long now = System.currentTimeMillis();
+        Invite idle = null;
+        for (Invite p : List.copyOf(pending)) {
+            if (!p.address.equals(at) || p.request || !p.format.isEmpty()) continue;
+            if (p.bound && !p.stranger && now - p.boundAt < INVITE_FOLLOWS_MS) {
+                // Their invite is on its way (accounts proven a moment ago, the invite itself not here yet).
+                return "They're inviting you right now: their invite shows in a moment.";
+            }
+            // Over the DHT a knock can't carry a tag, so every connection between the two of us shares one id,
+            // and both games answer each other's old knocks (a finished friend request) for a while. Such a
+            // connection carries nothing, but a new one for the invite would collide with it ("already
+            // connected for this pair") and the invite would be lost. Send the invite over it instead, or,
+            // if it isn't open yet, drop it to make room.
+            if (p.bound && !p.stranger && p.tag.isEmpty() && idle == null) idle = p;
+            else if (p.tag.isEmpty()) {
+                pending.remove(p);
+                close(p, "replaced by an invite");
+            }
+        }
+        if (idle != null && idle.conn != null) {
+            String name = friends.stream().filter(f -> f.uuid().equals(friend)).map(Friend::name).findFirst().orElse(idle.name);
+            pending.remove(idle);
+            idle.incoming = false;
+            idle.name = name;
+            idle.format = type.name() + "/" + levels.name();
+            idle.nonce = UUID.randomUUID().toString();
+            idle.started = now;
+            invites.put(friend, idle);
+            Invite req = requesting.remove(friend);
+            if (req != null && req != idle) close(req, "an invite replaces the friend request");
+            JsonObject o = new JsonObject();
+            o.addProperty("t", "friend-invite");
+            o.addProperty("format", idle.format);
+            o.addProperty("nonce", idle.nonce);
+            idle.conn.send(o.toString());
+            say("Inviting " + name + "…", false);
+            say("Waiting for " + name + " to accept…", false);
+            return null;
         }
         Invite req = requesting.remove(friend);
         if (req != null) close(req, "an invite replaces the friend request"); // one connection per pair
@@ -534,11 +571,12 @@ public final class Friends {
         node.work.execute(() -> {
             try {
                 knock(friend, self, Rendezvous.window(System.currentTimeMillis()), i.tag);
-                connect(i, self);
             } catch (Throwable t) {
-                invites.remove(friend);
+                invites.remove(friend, i);
                 say("Couldn't send the invite: " + t.getMessage(), true);
+                return;
             }
+            connectWhenFree(i, self, System.currentTimeMillis() + CONNECT_FREE_MS);
         });
         return null;
     }
@@ -573,6 +611,32 @@ public final class Friends {
         send(i, "friend-decline");
         close(i, "declined");
     }
+
+    /** How soon after both accounts are proven an inviter's invite message arrives (well under this). */
+    private static final long INVITE_FOLLOWS_MS = 1500;
+
+    /**
+     * Connects, waiting up to {@link #CONNECT_FREE_MS} for an older connection with the same id (one still
+     * closing: a friend request, an invite just taken back) to finish closing, instead of failing at once.
+     */
+    private void connectWhenFree(Invite i, InetSocketAddress self, long until) {
+        if (invites.get(i.friend) != i) return; // taken back meanwhile
+        try {
+            connect(i, self);
+        } catch (IllegalStateException busy) {
+            if (System.currentTimeMillis() < until) {
+                node.work.schedule(() -> connectWhenFree(i, self, until), 250, TimeUnit.MILLISECONDS);
+            } else {
+                invites.remove(i.friend, i);
+                say("Couldn't send the invite: the last connection with " + i.name + " is still closing. Try again.", true);
+            }
+        } catch (Throwable t) {
+            invites.remove(i.friend, i);
+            say("Couldn't send the invite: " + t.getMessage(), true);
+        }
+    }
+
+    private static final long CONNECT_FREE_MS = 8000;
 
     private void connect(Invite i, InetSocketAddress self) {
         i.relay = node.viaBrokers() ? null : Relays.choose(i.inviteId, Relays.find(node.dht, settings.lookup()), List.of(self, i.address));
@@ -697,6 +761,7 @@ public final class Friends {
             i.friend = peer.uuid();
             i.name = peer.name();
             i.stranger = i.incoming && !isFriend(peer.uuid()); // can still deliver a friend request
+            i.boundAt = System.currentTimeMillis();
             i.bound = true;
             if (i.request) {
                 JsonObject o = new JsonObject();
