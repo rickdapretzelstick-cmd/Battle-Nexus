@@ -94,15 +94,18 @@ public final class PracticeService {
         if (MatchService.matchOf(p.getUUID()) != null) return "Finish your Nexus match first.";
         if (PlayerExtensionsKt.isInBattle(p)) return "You are already in a battle.";
 
+        // Your battle team (Team tab), the same registered copies online battles use; nothing you own is touched.
+        var pick = com.battlenexus.fabric.lockstep.LockstepService.team(p, type, false);
+        if (pick.problem() != null) return pick.problem();
         List<BattlePokemon> mine = new ArrayList<>();
-        for (Pokemon pk : PlayerExtensionsKt.party(p)) {
-            if (pk == null || mine.size() >= type.maxTeam) continue;
+        for (Pokemon pk : pick.team()) {
+            if (mine.size() >= type.maxTeam) break;
             BattlePokemon copy = BattlePokemon.Companion.safeCopyOf(pk);
             copy.getEffectedPokemon().heal();
             mine.add(copy);
         }
         if (mine.size() < type.minTeam) {
-            return type.displayName + " needs at least " + type.minTeam + " Pokémon in your party.";
+            return type.displayName + " needs at least " + type.minTeam + " Pokémon in your battle team.";
         }
 
         List<String> problems = new ArrayList<>();

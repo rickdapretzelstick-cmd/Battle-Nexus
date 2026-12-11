@@ -24,7 +24,9 @@ final class StadiumShots {
         int id;
         Pose p;
         if (walkT >= 0) {
-            id = 100 + entranceShot(walkT, player);
+            // Walk-out shots only ever move forward (tunnel, behind, side, reveal, hero): no flicker at the edges.
+            lastWalkShot = Math.max(lastWalkShot, entranceShot(walkT, player));
+            id = 100 + lastWalkShot;
             p = entrance(id - 100, walkT, player, c);
         } else {
             Segment seg = StadiumTimeline.at(StadiumClient.mode(), t);
@@ -46,7 +48,10 @@ final class StadiumShots {
             boolean bothWalk = id >= 100 && id < 1000 && shotId >= 100 && shotId < 1000;
             boolean sameSegment = id < 100 && shotId >= 0 && shotId < 100 && id / 10 == shotId / 10;
             boolean cut = !(bothWalk || sameSegment);
-            if (cut) cuts++;
+            if (cut) {
+                cuts++;
+                cutThisFrame = true;
+            }
             prevId = cut ? -1 : shotId;
             shotId = id;
             blendStart = now;
@@ -58,10 +63,32 @@ final class StadiumShots {
             double e = StadiumClient.smootherstep((now - blendStart) / BLEND);
             p = arc(from, p, e);
         }
-        return p;
+        boolean cutNow = cutThisFrame;
+        cutThisFrame = false;
+        return finish(p, cutNow, walkT >= 0);
     }
 
+    private static boolean cutThisFrame;
+
     private static double prevWalkT;
+    private static int lockN = -1;
+    private static Vec3[] lockFrame;
+
+    /** {camera, look, drift direction} for close-up shot {@code n} starting at {@code t0}, or null (no builder). */
+    private static Vec3[] closeUpFrame(int n, double t0, Vec3 c) {
+        int b = (n / 2 + n % 3) % com.battlenexus.fabric.arena.StadiumTemplate.SECTIONS;
+        double len = shotLength();
+        Vec3 a0 = StadiumCast.builderAim(b, t0 + 0.1), a1 = StadiumCast.builderAim(b, t0 + len - 0.1);
+        if (a0 == null || a1 == null) return null;
+        Vec3 mid = a0.lerp(a1, 0.5);
+        double spread = a0.distanceTo(a1);
+        Vec3 in = new Vec3(c.x - mid.x, 0, c.z - mid.z);
+        in = in.lengthSqr() < 1 ? new Vec3(1, 0, 0) : in.normalize();
+        Vec3 side = new Vec3(-in.z, 0, in.x);
+        double back = Math.min(40, 8 + spread * 0.9);
+        Vec3 cam = mid.add(in.scale(back)).add(side.scale(2.0)).add(0, 3.0 + spread * 0.25, 0);
+        return new Vec3[]{cam, mid.add(0, 1.0, 0), side};
+    }
     private static int cuts;
 
     /** How many cuts so far (the cast moves the builders on at each one). */
@@ -74,7 +101,7 @@ final class StadiumShots {
     }
 
     private static double shotLength() {
-        return StadiumClient.mode() == StadiumTimeline.Mode.BUILD ? 1.25 : 1.5;
+        return StadiumClient.mode() == StadiumTimeline.Mode.BUILD ? 2.0 : 2.25;
     }
 
     /**
@@ -85,15 +112,15 @@ final class StadiumShots {
         double a = 0.7 + n * 1.9;
         switch (n % 4) {
             case 1, 3 -> {
-                int b = (n / 2 + n % 3) % com.battlenexus.fabric.arena.StadiumTemplate.SECTIONS;
-                Vec3 w = StadiumCast.builderAim(b, t);
-                if (w != null) {
-                    // From the field side of the builder, a little above, so the new blocks fill the frame behind them.
-                    Vec3 in = new Vec3(c.x - w.x, 0, c.z - w.z);
-                    in = in.lengthSqr() < 1 ? new Vec3(1, 0, 0) : in.normalize();
-                    Vec3 side = new Vec3(-in.z, 0, in.x);
-                    Vec3 cam = w.add(in.scale(6.5)).add(side.scale(2.5 - 1.5 * s)).add(0, 2.6, 0);
-                    return new Pose(cam, w.add(0, 1.0, 0));
+                // Framed once for the whole shot, around where the builder goes during it (they move fast,
+                // the camera doesn't): only a slow drift while they work inside the frame.
+                if (lockN != n) {
+                    lockN = n;
+                    lockFrame = closeUpFrame(n, t - s * shotLength(), c);
+                }
+                if (lockFrame != null) {
+                    Vec3 drift = lockFrame[2].scale(0.8 * s);
+                    return new Pose(lockFrame[0].add(drift), lockFrame[1].add(drift.scale(0.5)));
                 }
                 return new Pose(at(c, Math.cos(a) * 52, 30, Math.sin(a) * 40), c);
             }
@@ -112,6 +139,56 @@ final class StadiumShots {
         shotId = -1;
         prevId = -1;
         exitAt = -1;
+        lockN = -1;
+        lockFrame = null;
+        lastWalkShot = -1;
+        smPos = null;
+        smLook = null;
+        lastFrameAt = -1;
+    }
+
+    // ---------------------------------------------------------------- final smoothing and safety
+
+    private static Vec3 smPos, smLook;
+    private static double lastFrameAt = -1;
+    private static int lastWalkShot = -1;
+
+    /**
+     * The last step of every frame: the camera is kept out of solid blocks, then follows the shot through a
+     * quick critically damped smoother (so nothing small ever jitters), reset at each deliberate cut.
+     */
+    private static Pose finish(Pose p, boolean cutNow, boolean walking) {
+        p = new Pose(outOfBlocks(p.pos(), p.look()), p.look());
+        double now = StadiumClient.now();
+        double dt = lastFrameAt < 0 ? 0.016 : Math.max(0.0005, Math.min(0.1, now - lastFrameAt));
+        lastFrameAt = now;
+        if (cutNow || smPos == null || smPos.distanceToSqr(p.pos()) > 60 * 60) {
+            smPos = p.pos();
+            smLook = p.look();
+            return p;
+        }
+        double hlPos = walking ? 0.14 : 0.07, hlLook = walking ? 0.10 : 0.05;
+        smPos = smPos.add(p.pos().subtract(smPos).scale(1 - Math.exp(-dt * Math.log(2) / hlPos)));
+        smLook = smLook.add(p.look().subtract(smLook).scale(1 - Math.exp(-dt * Math.log(2) / hlLook)));
+        return new Pose(smPos, smLook);
+    }
+
+    /** Inside a solid block (the stadium going up around it): moved toward what it looks at until it's clear. */
+    private static Vec3 outOfBlocks(Vec3 pos, Vec3 look) {
+        var lv = net.minecraft.client.Minecraft.getInstance().level;
+        if (lv == null) return pos;
+        Vec3 step = look.subtract(pos);
+        double len = step.length();
+        if (len < 0.01) return pos;
+        step = step.scale(0.25 / len);
+        Vec3 at = pos;
+        for (int i = 0; i < 160 && solid(lv, at); i++) at = at.add(step);
+        return at;
+    }
+
+    private static boolean solid(net.minecraft.client.multiplayer.ClientLevel lv, Vec3 v) {
+        net.minecraft.core.BlockPos bp = net.minecraft.core.BlockPos.containing(v);
+        return !lv.getBlockState(bp).getCollisionShape(lv, bp).isEmpty();
     }
 
     /** Blend along an arc: positions ease and lift a little in the middle, the look point eases. */

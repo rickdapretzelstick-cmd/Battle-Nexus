@@ -19,7 +19,8 @@
     "client.CameraMixin",
     "client.GameRendererHandMixin",
     "client.GuiCrosshairMixin",
-    "client.KeyboardInputMixin"
+    "client.KeyboardInputMixin",
+    "client.GameRendererBobMixin"
   ],
   "injectors": {
     "defaultRequire": 1

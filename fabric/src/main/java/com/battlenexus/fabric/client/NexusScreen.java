@@ -1057,6 +1057,13 @@ public final class NexusScreen extends Screen {
 
     private void initPractice() {
         boolean canSend = ClientPlayNetworking.canSend(NexusPayloads.StartPractice.TYPE);
+        if (!teamsRequested) {
+            // Your battle team is shown here too (practice battles use it).
+            teamsRequested = true;
+            JsonObject get = new JsonObject();
+            get.addProperty("op", "get");
+            sendTeamEdit(get);
+        }
         PracticeTeams.Difficulty[] ds = PracticeTeams.Difficulty.values();
         for (int i = 0; i < ds.length; i++) {
             PracticeTeams.Difficulty d = ds[i];
@@ -1123,7 +1130,22 @@ public final class NexusScreen extends Screen {
                 Ui.sprite(g, "slot", x, y, mx(673 + i * 80 + 70) - x, my(392 + 73) - y);
             }
         }
-        if (!practicing.isEmpty()) g.drawString(font, "In a practice battle with " + practicing + ".", mx(673), my(500), Ui.WARN, false);
+        // Your side: the battle team (Team tab), which is what practice battles use.
+        float ys = sc(16);
+        Ui.text(g, font, "Your battle team:", mx(673), my(489) - Math.round(4 * ys), Skin.GOLD, ys, true);
+        for (int i = 0; i < com.battlenexus.fabric.registration.TeamBook.SIZE; i++) {
+            int[] b = myTeamBox(i);
+            Ui.sprite(g, "slot", b[0], b[1], b[2], b[3]);
+        }
+        if (teamState != null && teamKeys(activeTeam()).isEmpty()) {
+            g.drawString(font, "Empty: build it in the Team tab.", mx(1170), my(484), Ui.WARN, false);
+        }
+        if (!practicing.isEmpty()) g.drawString(font, "In a practice battle with " + practicing + ".", mx(673), my(597), Ui.WARN, false);
+    }
+
+    private int[] myTeamBox(int i) {
+        int x0 = 860 + i * 50;
+        return new int[]{mx(x0), my(472), mx(x0 + 44) - mx(x0), my(472 + 44) - my(472)};
     }
 
     private List<Component> drawPracticeFront(GuiGraphics g, int mouseX, int mouseY) {
@@ -1144,6 +1166,20 @@ public final class NexusScreen extends Screen {
             String name = c == null ? "Random" : c.name();
             g.drawCenteredString(font, Ui.clip(font, name, w + 10), x + w / 2, y + h + 3, id.equals(practiceTrainer) ? 0xFFFFFFFF : M_MUTED);
             if (Ui.inside(mouseX, mouseY, x, y, w, h)) tip = List.of(Component.literal(c == null ? "A random " + practiceDifficulty.display + " trainer" : c.name()));
+        }
+        List<Registration> regs = registrations();
+        List<String> mineKeys = teamKeys(activeTeam());
+        for (int i = 0; i < Math.min(mineKeys.size(), com.battlenexus.fabric.registration.TeamBook.SIZE); i++) {
+            Registration r = byKey(regs, mineKeys.get(i));
+            if (r == null) continue;
+            int[] b = myTeamBox(i);
+            item(g, icons.computeIfAbsent(r.key(), k -> Labels.pokemonIcon(r.snapshot().profile())), b[0] + b[2] / 2, b[1] + b[3] / 2 - b[3] / 10, Math.min(b[2], b[3]) * 3 / 5);
+            if (Ui.inside(mouseX, mouseY, b[0], b[1], b[2], b[3])) {
+                List<Component> t2 = new ArrayList<>();
+                t2.add(Component.literal(Labels.speciesName(r.snapshot().profile().species())).withStyle(net.minecraft.ChatFormatting.WHITE));
+                t2.addAll(Labels.registrationLines(r));
+                tip = t2;
+            }
         }
         PracticeTeams.Trainer t = PracticeTeams.byId(practiceTrainer);
         if (t != null) {
