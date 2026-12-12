@@ -105,9 +105,11 @@ public final class BattleNexusClient implements ClientModInitializer {
             com.battlenexus.fabric.client.stadium.StadiumHud.setSkipKey(skipKey.isUnbound() ? "" : skipKey.getTranslatedKeyMessage().getString());
             com.battlenexus.fabric.client.cine.BattleScene.tick();
             com.battlenexus.fabric.client.stadium.StadiumClient.tick();
+            com.battlenexus.fabric.client.music.BattleMusic.tick();
         });
         net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents.DISCONNECT.register((h, mc) -> {
             TeamPickScreen.forget();
+            com.battlenexus.fabric.client.music.BattleMusic.reset();
             NexusScreen.setPracticing("");
             P2PClient.reset();
             com.battlenexus.fabric.client.stadium.StadiumClient.reset();

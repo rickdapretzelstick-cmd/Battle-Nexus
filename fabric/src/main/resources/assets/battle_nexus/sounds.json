@@ -1,0 +1,7 @@
+{
+  "music.battle": {
+    "sounds": [
+      { "name": "battle_nexus:music/battle", "stream": true }
+    ]
+  }
+}

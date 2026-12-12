@@ -24,6 +24,8 @@ public final class CineSettings {
     public int crowdSize = 350;
     /** The stadium's giant screens show the live camera. */
     public boolean jumboScreens = true;
+    /** Music during Nexus battles (the bundled theme, or a .nbs in config/battle_nexus/battle_music/). */
+    public boolean battleMusic = true;
     /** Which version of these settings the file was written by (older files are brought up to date once). */
     public int version; // 0 in files from before it existed (Gson keeps the initial value when the key is missing)
 
