@@ -1,27 +1,27 @@
 {
   "format": "SINGLES/LEVEL_50",
-  "updated": "2026-12-11T12:06:51.977274059Z",
-  "matches": 3,
+  "updated": "2026-12-12T05:57:16.105787476Z",
+  "matches": 4,
   "players": [
     {
       "rank": 1,
       "uuid": "d7c9196d-5ea3-47a7-8429-1d814ada2d84",
       "name": "UltraKnight360",
-      "rating": 1753,
-      "deviation": 244,
-      "games": 3,
-      "wins": 3,
+      "rating": 1775,
+      "deviation": 232,
+      "games": 4,
+      "wins": 4,
       "losses": 0
     },
     {
       "rank": 2,
       "uuid": "8bd4def3-be0e-4023-a162-5d0c436f6b19",
       "name": "Rickreedee53",
-      "rating": 1247,
-      "deviation": 244,
-      "games": 3,
+      "rating": 1225,
+      "deviation": 232,
+      "games": 4,
       "wins": 0,
-      "losses": 3
+      "losses": 4
     }
   ]
 }
