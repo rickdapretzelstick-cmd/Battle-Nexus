@@ -322,7 +322,7 @@ public final class LockstepGameTests implements FabricGameTest {
                 srv -> com.battlenexus.fabric.lockstep.LockstepService.receive(srv, to.getUUID(), tamper.apply(msg)));
     }
 
-    private static void giveTeam(ServerPlayer p, List<Pokemon> team) {
+    static void giveTeam(ServerPlayer p, List<Pokemon> team) {
         var party = com.cobblemon.mod.common.util.PlayerExtensionsKt.party(p);
         party.clearParty();
         List<String> keys = new java.util.ArrayList<>();
@@ -401,6 +401,51 @@ public final class LockstepGameTests implements FabricGameTest {
         playLocal(a, 0, 0);
         playLocal(b, 1, 0);
         return new Duel(a, b, sa, sb);
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 12000)
+    public void teamPreviewLeadIsHiddenUntilBothPickAndBothGamesUseIt(GameTestHelper helper) {
+        ServerPlayer a = helper.makeMockServerPlayerInLevel();
+        ServerPlayer b = helper.makeMockServerPlayerInLevel();
+        giveTeam(a, alpha());
+        giveTeam(b, bravo());
+        int last = alpha().size() - 1;
+        StringBuilder order = new StringBuilder().append(last);
+        for (int i = 0; i < last; i++) order.append(',').append(i);
+        com.battlenexus.fabric.lockstep.LockstepBattle.TEST_PICKS.put(a.getUUID(), order.toString()); // A leads with its last Pokémon
+        java.util.UUID match = java.util.UUID.randomUUID();
+        var singles = com.battlenexus.core.match.MatchRules.GameType.SINGLES;
+        var lv50 = com.battlenexus.core.match.MatchRules.LevelRule.LEVEL_50;
+        check(com.battlenexus.fabric.lockstep.LockstepService.start(a, match, b.getUUID(), singles, lv50, link(b, UnaryOperator.identity())) == null, "A refused");
+        check(com.battlenexus.fabric.lockstep.LockstepService.start(b, match, a.getUUID(), singles, lv50, link(a, UnaryOperator.identity())) == null, "B refused");
+        var sa = com.battlenexus.fabric.lockstep.LockstepService.sessionOf(a.getUUID());
+        var sb = com.battlenexus.fabric.lockstep.LockstepService.sessionOf(b.getUUID());
+        playLocal(a, 0, 0);
+        playLocal(b, 1, 0);
+        String leadSpecies = alpha().get(last).getSpecies().getName();
+        Duel d = new Duel(a, b, sa, sb);
+        var home = a.position();
+        boolean[] leadSeen = {false};
+        helper.succeedWhen(() -> {
+            if (!leadSeen[0]) {
+                check(sa.battle() != null && sb.battle() != null, "battle not started yet (" + sa.phase() + " / " + sb.phase() + ")");
+                check(sa.localOrder()[0] == last && sb.peerOrder()[0] == last, "B's game did not get A's lead pick");
+                check(sb.peerOrder().length == alpha().size(), "singles must bring the whole team");
+                // In B's world, A's side (the opponent stand-in) sends out the picked lead.
+                var opp = sb.battle().getActors();
+                boolean found = false;
+                for (BattleActor actor : opp) {
+                    if (!(actor instanceof PlayerBattleActor)) {
+                        check(actor.getPokemonList().get(0).getEffectedPokemon().getSpecies().getName().equals(leadSpecies),
+                                "B's game sees A lead with " + actor.getPokemonList().get(0).getEffectedPokemon().getSpecies().getName());
+                        found = true;
+                    }
+                }
+                check(found, "no opponent side in B's game");
+                leadSeen[0] = true;
+            }
+            checkFinishedBattle(d, home);
+        });
     }
 
     private static final com.battlenexus.fabric.lockstep.LockstepBattle.Phase CLOSED = com.battlenexus.fabric.lockstep.LockstepBattle.Phase.CLOSED;
@@ -967,7 +1012,9 @@ public final class LockstepGameTests implements FabricGameTest {
                 s.step = "done";
             } catch (Throwable e) {
                 s.error = s.step + ": " + e;
+                com.battlenexus.fabric.BattleNexusMod.LOG.warn("[Battle Nexus] friends test (via {}) failed at {}", via, s.error, e);
             } finally {
+                if (strangerSeen.get()) com.battlenexus.fabric.BattleNexusMod.LOG.warn("[Battle Nexus] friends test (via {}): a stranger's invite was shown", via);
                 for (var f : ff) if (f != null) f.stop();
                 for (AutoCloseable x : cleanup) {
                     try { x.close(); } catch (Exception ignored) { }

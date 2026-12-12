@@ -325,6 +325,26 @@ public final class NexusPayloads {
         @Override public Type<BattleIntro> type() { return TYPE; }
     }
 
+    /**
+     * Server → client: team preview before an online battle. JSON: {phase: "pick"|"wait"|"close", seconds,
+     * pick (how many to bring), format, theirName, mine:[{species, aspects, name, level, shiny, gender, item, moves:[...]}],
+     * theirs:[{species, aspects, level, shiny, gender}]} (theirs never carries items or moves).
+     */
+    public record TeamPreview(String json) implements CustomPacketPayload {
+        public static final Type<TeamPreview> TYPE = new Type<>(id("team_preview"));
+        public static final StreamCodec<ByteBuf, TeamPreview> CODEC =
+                StreamCodec.composite(ByteBufCodecs.stringUtf8(MAX_S2C_JSON), TeamPreview::json, TeamPreview::new);
+        @Override public Type<TeamPreview> type() { return TYPE; }
+    }
+
+    /** Client → server: the team preview pick, team slots in battle order ("2,0,1,3"). */
+    public record TeamPreviewPick(String order) implements CustomPacketPayload {
+        public static final Type<TeamPreviewPick> TYPE = new Type<>(id("team_preview_pick"));
+        public static final StreamCodec<ByteBuf, TeamPreviewPick> CODEC =
+                StreamCodec.composite(ByteBufCodecs.stringUtf8(64), TeamPreviewPick::order, TeamPreviewPick::new);
+        @Override public Type<TeamPreviewPick> type() { return TYPE; }
+    }
+
     public record TeamState(String json) implements CustomPacketPayload {
         public static final Type<TeamState> TYPE = new Type<>(id("team_state"));
         public static final StreamCodec<ByteBuf, TeamState> CODEC =
@@ -349,6 +369,8 @@ public final class NexusPayloads {
 
     /** Called from the common initializer: both sides must know every packet type. */
     public static void register() {
+        PayloadTypeRegistry.playS2C().register(TeamPreview.TYPE, TeamPreview.CODEC);
+        PayloadTypeRegistry.playC2S().register(TeamPreviewPick.TYPE, TeamPreviewPick.CODEC);
         PayloadTypeRegistry.playC2S().register(RequestPcPage.TYPE, RequestPcPage.CODEC);
         PayloadTypeRegistry.playS2C().register(PcPage.TYPE, PcPage.CODEC);
         PayloadTypeRegistry.playC2S().register(TeamEdit.TYPE, TeamEdit.CODEC);

@@ -47,7 +47,7 @@ import java.util.function.Consumer;
  */
 public final class LockstepBattle implements LockstepPeer.Listener {
 
-    public enum Phase { HANDSHAKE, INTRO, RUNNING, ENDED, ABORTED, CLOSED }
+    public enum Phase { HANDSHAKE, INTRO, PREVIEW, RUNNING, ENDED, ABORTED, CLOSED }
 
     /** Ticks to wait for the other player's commitment before revealing a move anyway. */
     static final int REVEAL_WAIT_TICKS = 60;
@@ -55,12 +55,25 @@ public final class LockstepBattle implements LockstepPeer.Listener {
     static final int DESYNC_GRACE_TICKS = 60;
     private int mismatchSince = -1;
 
+    // ---- competitive timers (Showdown / VGC style) ----
+    /** Team preview: seconds to pick your lead (and, in doubles, the four you bring). */
+    public static int PREVIEW_SECONDS = 90;
+    /** Seconds per decision; when it runs out the game picks for you ("default"). */
+    public static int TURN_SECONDS = 60;
+    /** Your total thinking time for the battle; when it runs out you lose. */
+    public static int YOUR_TIME_SECONDS = 7 * 60;
+    /** How long the other game may stay silent, while it's their move and yours is in, before the battle is called off. */
+    static final int PEER_SILENT_SECONDS = 150;
+    /** GameTests: the team preview pick for a player who has no screen (mock players). */
+    public static final java.util.Map<UUID, String> TEST_PICKS = new java.util.concurrent.ConcurrentHashMap<>();
+
     final MinecraftServer server;
     final UUID local;
     final UUID peerId;
     final UUID matchId;
     final MatchRules.GameType type;
     final MatchRules.LevelRule levels;
+    final boolean ranked;
     final LockstepPeer peer;
 
     private Phase phase = Phase.HANDSHAKE;
@@ -89,14 +102,22 @@ public final class LockstepBattle implements LockstepPeer.Listener {
     private List<String> finalLog;
     private int choicesSent, choicesApplied;
 
+    // team preview
+    private int[] seedForBattle;
+    private int[] localOrder, peerOrder;
+    private int previewStart = -1;
+    // timers
+    private int choosingSince = -1, yourTimeTicks, remoteSilentSince = -1;
+
     LockstepBattle(ServerPlayer player, UUID matchId, UUID peerId, MatchRules.GameType type, MatchRules.LevelRule levels,
-                   List<Pokemon> team, Consumer<String> send) {
+                   boolean ranked, List<Pokemon> team, Consumer<String> send) {
         this.server = player.server;
         this.local = player.getUUID();
         this.peerId = peerId;
         this.matchId = matchId;
         this.type = type;
         this.levels = levels;
+        this.ranked = ranked;
         this.localTeam = team;
         this.peer = new LockstepPeer(matchId, local, peerId, send, this);
         this.createdTick = server.getTickCount();
@@ -129,7 +150,24 @@ public final class LockstepBattle implements LockstepPeer.Listener {
             abort("the other player's team has " + team.size() + " Pokémon; " + type.displayName + " allows " + type.minTeam + "–" + type.maxTeam);
             return;
         }
+        if (ranked) {
+            List<String> rules = rankedProblems(team, type);
+            if (!rules.isEmpty()) {
+                abort("the other player's team breaks the ladder rules (" + rules.get(0) + ")");
+                return;
+            }
+        }
         peerTeam = team;
+    }
+
+    /** The ranked online rules (Species, Item in doubles, OHKO, evasion, Moody, no Mythical/restricted) for a team. */
+    static List<String> rankedProblems(List<Pokemon> team, MatchRules.GameType type) {
+        List<com.battlenexus.core.model.BattleProfile> profiles = new ArrayList<>();
+        for (Pokemon p : team) profiles.add(com.battlenexus.fabric.cobblemon.ProfileExtractor.extract(p));
+        return com.battlenexus.core.match.FormatClauses.rankedProblems(profiles, type == MatchRules.GameType.DOUBLES, id -> {
+            var sp = com.battlenexus.fabric.menu.Labels.species(id);
+            return sp == null ? Set.of() : Set.copyOf(sp.getLabels());
+        });
     }
 
     @Override
@@ -150,21 +188,139 @@ public final class LockstepBattle implements LockstepPeer.Listener {
         // The stadium show (construction, crowd, walk-out) plays first; the other game's choices queue meanwhile.
         phase = Phase.INTRO;
         final int[] seedCopy = seed;
-        com.battlenexus.fabric.arena.StadiumShow.run(p, slot, localPad, npc, () -> startBattle(seedCopy));
+        com.battlenexus.fabric.arena.StadiumShow.run(p, slot, localPad, npc, () -> beginPreview(seedCopy));
     }
 
-    /** The battle itself, once the player stands on their spot (straight after onSeed when there's no show). */
-    private void startBattle(int[] seed) {
+    // ---- team preview ----
+
+    /** How many Pokémon each player brings: all of them in singles, four in doubles (VGC: bring 6, pick 4). */
+    static int pickCount(MatchRules.GameType type, int teamSize) {
+        return type == MatchRules.GameType.DOUBLES ? Math.min(4, teamSize) : teamSize;
+    }
+
+    /** Both teams on show; each player picks in secret (committed like a move, revealed once both have picked). */
+    private void beginPreview(int[] seed) {
         if (phase != Phase.INTRO) return;
+        phase = Phase.PREVIEW;
+        seedForBattle = seed;
+        previewStart = server.getTickCount();
+        if (peerOrder != null) {
+            // Already picked over there: nothing to do but pick here.
+        }
+        ServerPlayer p = player();
+        if (p == null || !net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.canSend(p, com.battlenexus.fabric.net.NexusPayloads.TeamPreview.TYPE)) {
+            submitPreview(TEST_PICKS.remove(local)); // no screen to pick on: team order as built (or a test's pick)
+            return;
+        }
+        sendPreview(p, "pick");
+    }
+
+    private void sendPreview(ServerPlayer p, String stage) {
+        if (p == null || !net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.canSend(p, com.battlenexus.fabric.net.NexusPayloads.TeamPreview.TYPE)) return;
+        JsonObject o = new JsonObject();
+        o.addProperty("phase", stage);
+        if (stage.equals("pick")) {
+            o.addProperty("seconds", PREVIEW_SECONDS);
+            o.addProperty("pick", pickCount(type, localTeam.size()));
+            o.addProperty("format", type.displayName + " · " + levels.displayName + (ranked ? " · Ranked" : ""));
+            o.addProperty("theirName", peerName);
+            com.google.gson.JsonArray mine = new com.google.gson.JsonArray(), theirs = new com.google.gson.JsonArray();
+            for (Pokemon m : localTeam) mine.add(previewJson(m, true));
+            for (Pokemon t : peerTeam) theirs.add(previewJson(t, false));
+            o.add("mine", mine);
+            o.add("theirs", theirs);
+        }
+        net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.send(p, new com.battlenexus.fabric.net.NexusPayloads.TeamPreview(o.toString()));
+    }
+
+    /** What team preview shows of a Pokémon: species, form, level, gender, shiny; your own also item and moves. */
+    private static JsonObject previewJson(Pokemon m, boolean full) {
+        JsonObject o = new JsonObject();
+        o.addProperty("species", m.getSpecies().getResourceIdentifier().toString());
+        com.google.gson.JsonArray a = new com.google.gson.JsonArray();
+        m.getAspects().forEach(a::add);
+        o.add("aspects", a);
+        o.addProperty("level", m.getLevel());
+        o.addProperty("shiny", m.getShiny());
+        o.addProperty("gender", m.getGender().name());
+        if (full) {
+            o.addProperty("name", m.getDisplayName(false).getString());
+            var item = m.heldItem();
+            o.addProperty("item", item.isEmpty() ? "" : item.getHoverName().getString());
+            com.google.gson.JsonArray mv = new com.google.gson.JsonArray();
+            for (var move : m.getMoveSet().getMoves()) mv.add(move.getDisplayName().getString());
+            o.add("moves", mv);
+        }
+        return o;
+    }
+
+    /** The player's pick ("2,0,1" = team slots in battle order), or null for the team as built. Server thread. */
+    void submitPreview(String order) {
+        if (phase != Phase.PREVIEW || localOrder != null) return;
+        int[] o = parseOrder(order, localTeam.size(), pickCount(type, localTeam.size()));
+        if (o == null) o = defaultOrder(localTeam.size(), pickCount(type, localTeam.size()));
+        localOrder = o;
+        JsonObject c = new JsonObject();
+        com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
+        for (int i : o) arr.add(i);
+        c.add("preview", arr);
+        // Committed now, revealed only once the other player has committed theirs: neither sees the other's pick first.
+        peer.localChoice(c.toString(), "preview", true);
+        if (peerOrder == null) sendPreview(player(), "wait");
+        maybeStartAfterPreview();
+    }
+
+    static int[] defaultOrder(int size, int pick) {
+        int[] o = new int[pick];
+        for (int i = 0; i < pick; i++) o[i] = i;
+        return o;
+    }
+
+    /** A valid pick: exactly {@code pick} distinct team slots; null otherwise. */
+    static int[] parseOrder(String order, int size, int pick) {
+        if (order == null || order.isBlank()) return null;
+        String[] parts = order.split(",");
+        if (parts.length != pick) return null;
+        int[] o = new int[pick];
+        java.util.Set<Integer> seen = new java.util.HashSet<>();
+        try {
+            for (int i = 0; i < pick; i++) {
+                o[i] = Integer.parseInt(parts[i].trim());
+                if (o[i] < 0 || o[i] >= size || !seen.add(o[i])) return null;
+            }
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        return o;
+    }
+
+    private void maybeStartAfterPreview() {
+        if (phase != Phase.PREVIEW || localOrder == null || peerOrder == null) return;
+        sendPreview(player(), "close");
+        startBattle(seedForBattle);
+    }
+
+    private static List<Pokemon> ordered(List<Pokemon> team, int[] order) {
+        List<Pokemon> out = new ArrayList<>();
+        for (int i : order) out.add(team.get(i));
+        return out;
+    }
+
+    /** The battle itself, once both players have picked at team preview. */
+    private void startBattle(int[] seed) {
+        if (phase != Phase.PREVIEW) return;
         ServerPlayer p = player();
         if (p == null) { abort("the player left before the battle started"); return; }
 
-        localActor = new PlayerBattleActor(local, battleCopies(localTeam));
-        remoteActor = new RemoteBattleActor(npc, battleCopies(peerTeam));
+        localActor = new PlayerBattleActor(local, battleCopies(ordered(localTeam, localOrder)));
+        remoteActor = new RemoteBattleActor(npc, battleCopies(ordered(peerTeam, peerOrder)));
         remoteActor.onRequest(a -> applyRemoteChoice());
 
         BattleFormat base = type == MatchRules.GameType.DOUBLES ? BattleFormat.Companion.getGEN_9_DOUBLES() : BattleFormat.Companion.getGEN_9_SINGLES();
-        BattleFormat format = new BattleFormat(base.getMod(), base.getBattleType(), base.getRuleSet(), base.getGen(), levels.adjustLevel);
+        // Every online battle plays under the standard in-battle rules (Sleep Clause Mod, Endless Battle Clause).
+        Set<String> rules = new java.util.LinkedHashSet<>(base.getRuleSet());
+        rules.addAll(com.battlenexus.core.match.FormatClauses.ONLINE_BATTLE_RULES);
+        BattleFormat format = new BattleFormat(base.getMod(), base.getBattleType(), rules, base.getGen(), levels.adjustLevel);
         BattleActor first = side1 ? localActor : remoteActor;
         BattleActor second = side1 ? remoteActor : localActor;
         ShowdownBridge.expectSeed(Set.of(local), seed);
@@ -187,7 +343,7 @@ public final class LockstepBattle implements LockstepPeer.Listener {
         });
         phase = Phase.RUNNING;
         // No partner sent (an older game): their lead Pokémon stands behind them.
-        String theirs = peerPartner.isEmpty() && !peerTeam.isEmpty() ? Partners.of(peerTeam.get(0)) : peerPartner;
+        String theirs = peerPartner.isEmpty() && !peerTeam.isEmpty() ? Partners.of(peerTeam.get(peerOrder[0])) : peerPartner;
         Intro.send(p, Partners.of(local), peerName, theirs, npc, type.displayName + " · " + levels.displayName);
         p.sendSystemMessage(Component.literal("[Battle Nexus] Online battle vs " + peerName + " (" + type.displayName + ", "
                 + levels.displayName + "). You stay in your own world.").withStyle(ChatFormatting.GOLD));
@@ -196,6 +352,26 @@ public final class LockstepBattle implements LockstepPeer.Listener {
 
     @Override
     public void onRemoteChoice(int seq, String choice, String peerState) {
+        if (peerOrder == null) {
+            // The first thing the other player commits is their team preview pick.
+            int[] o = null;
+            try {
+                JsonObject j = JsonParser.parseString(choice).getAsJsonObject();
+                if ("preview".equals(peerState) && j.has("preview")) {
+                    StringBuilder sb = new StringBuilder();
+                    for (var e : j.getAsJsonArray("preview")) sb.append(sb.length() > 0 ? "," : "").append(e.getAsInt());
+                    o = peerTeam == null ? null : parseOrder(sb.toString(), peerTeam.size(), pickCount(type, peerTeam.size()));
+                }
+            } catch (RuntimeException ignored) {
+            }
+            if (o == null) {
+                abort("the other player's team preview pick could not be used");
+                return;
+            }
+            peerOrder = o;
+            maybeStartAfterPreview();
+            return;
+        }
         remoteChoices.add(new String[]{choice, peerState});
         applyRemoteChoice();
     }
@@ -229,6 +405,7 @@ public final class LockstepBattle implements LockstepPeer.Listener {
     /** From {@link com.battlenexus.fabric.mixin.BattleActorMixin}: the local player chose. */
     void onLocalChoice(List<? extends ShowdownActionResponse> responses) {
         if (phase != Phase.RUNNING) return;
+        if (!localActor.getMustChoose()) return; // a late answer to a turn already decided (e.g. the timer chose)
         String choice;
         try {
             choice = ChoiceCodec.encode(responses, localActor);
@@ -278,12 +455,83 @@ public final class LockstepBattle implements LockstepPeer.Listener {
             abort("the other game didn't finish starting the battle within a minute");
             return;
         }
+        if (phase == Phase.PREVIEW) {
+            int waited = server.getTickCount() - previewStart;
+            if (localOrder == null && waited > PREVIEW_SECONDS * 20) {
+                ServerPlayer p = player();
+                if (p != null) p.sendSystemMessage(Component.literal("[Battle Nexus] Team preview time is up: your team goes in the order it was built.")
+                        .withStyle(ChatFormatting.YELLOW));
+                submitPreview(null);
+            } else if (localOrder != null && peerOrder == null && waited > (PREVIEW_SECONDS + 60) * 20) {
+                abort("the other player never finished team preview");
+            }
+            return;
+        }
         if (phase != Phase.RUNNING) return;
         applyRemoteChoice();
+        tickTimers();
         if (revealWaitStart >= 0 && peer.hasPendingReveal() && server.getTickCount() - revealWaitStart > REVEAL_WAIT_TICKS) {
             peer.flushPendingReveal();
             revealWaitStart = -1;
         }
+    }
+
+    /** Turn timer, your-time clock and a silent opponent. The timer's moves go through the normal choice path, so both games see them. */
+    private void tickTimers() {
+        var req = localActor.getRequest();
+        boolean mine = req != null && !req.getWait() && localActor.getMustChoose() && localActor.getResponses().isEmpty();
+        ServerPlayer p = player();
+        if (mine) {
+            if (choosingSince < 0) choosingSince = server.getTickCount();
+            yourTimeTicks++;
+            int turnLeft = TURN_SECONDS - (server.getTickCount() - choosingSince) / 20;
+            int yourLeft = YOUR_TIME_SECONDS - yourTimeTicks / 20;
+            if (yourLeft <= 0) {
+                if (p != null) p.sendSystemMessage(Component.literal("[Battle Nexus] Your time ran out: you lose this battle.").withStyle(ChatFormatting.RED));
+                choosingSince = -1;
+                localActor.setActionResponses(responses(req, new ForfeitActionResponseFactory()));
+                return;
+            }
+            if (turnLeft <= 0) {
+                if (p != null) p.sendSystemMessage(Component.literal("[Battle Nexus] Time's up for this turn: a move was picked for you.").withStyle(ChatFormatting.YELLOW));
+                choosingSince = -1;
+                localActor.setActionResponses(responses(req, null));
+                return;
+            }
+            if (p != null && server.getTickCount() % 20 == 0 && (turnLeft <= 20 || yourLeft <= 60)) {
+                p.displayClientMessage(Component.literal("⏱ " + Math.min(turnLeft, yourLeft) + " s to choose · your time " + (yourLeft / 60) + ":"
+                        + String.format("%02d", yourLeft % 60)).withStyle(turnLeft <= 10 || yourLeft <= 30 ? ChatFormatting.RED : ChatFormatting.YELLOW), true);
+            }
+        } else {
+            choosingSince = -1;
+        }
+        // The other player: their move is due, ours is in, nothing arrives.
+        var theirs = remoteActor.getRequest();
+        boolean waitingOnThem = !mine && theirs != null && !theirs.getWait() && remoteActor.getMustChoose() && remoteChoices.isEmpty();
+        if (waitingOnThem) {
+            if (remoteSilentSince < 0) remoteSilentSince = server.getTickCount();
+            if (server.getTickCount() - remoteSilentSince > PEER_SILENT_SECONDS * 20) abort("the other player stopped responding");
+        } else {
+            remoteSilentSince = -1;
+        }
+    }
+
+    /** Marker: build forfeit answers instead of "default" ones. */
+    private static final class ForfeitActionResponseFactory { }
+
+    /** One answer per Pokémon that has to act: "default" (Showdown picks the first legal option) or a forfeit. */
+    private static List<ShowdownActionResponse> responses(com.cobblemon.mod.common.battles.ShowdownActionRequest req, ForfeitActionResponseFactory forfeit) {
+        int n;
+        if (req.getForceSwitch() != null && !req.getForceSwitch().isEmpty()) {
+            n = (int) req.getForceSwitch().stream().filter(Boolean::booleanValue).count();
+        } else {
+            n = req.getActive() == null ? 1 : req.getActive().size();
+        }
+        List<ShowdownActionResponse> out = new ArrayList<>();
+        for (int i = 0; i < Math.max(1, n); i++) {
+            out.add(forfeit != null ? new com.cobblemon.mod.common.battles.ForfeitActionResponse() : new com.cobblemon.mod.common.battles.DefaultActionResponse());
+        }
+        return out;
     }
 
     private void onBattleEnded() {
@@ -328,7 +576,8 @@ public final class LockstepBattle implements LockstepPeer.Listener {
     void close() {
         if (phase == Phase.CLOSED) return;
         com.battlenexus.fabric.arena.StadiumShow.cancel(local);
-        if (phase == Phase.RUNNING || phase == Phase.HANDSHAKE || phase == Phase.INTRO) {
+        if (seedForBattle != null) sendPreview(player(), "close"); // a preview still open goes away
+        if (phase == Phase.RUNNING || phase == Phase.HANDSHAKE || phase == Phase.INTRO || phase == Phase.PREVIEW) {
             abort("the battle was closed");
             if (phase == Phase.CLOSED) return;
         }
@@ -409,6 +658,8 @@ public final class LockstepBattle implements LockstepPeer.Listener {
     public String finalState() { return localFinalState; }
     public int finalTurns() { return finalTurns; }
     public String format() { return formatId(); }
+    public int[] localOrder() { return localOrder; }
+    public int[] peerOrder() { return peerOrder; }
 
     /** Called once both games reported the same winner and final state (e.g. to get the result signed). */
     public void setOnAgreed(Consumer<LockstepBattle> hook) { this.onAgreed = hook == null ? b -> { } : hook; }

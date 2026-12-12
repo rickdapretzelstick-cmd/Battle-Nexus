@@ -32,6 +32,13 @@ public final class PracticeGameTests implements FabricGameTest {
         return p;
     }
 
+    /** Practice uses the battle team (registered copies), as online battles do: register the party and make it the team. */
+    private static void asBattleTeam(ServerPlayer p) {
+        List<Pokemon> mons = new ArrayList<>();
+        for (Pokemon mon : PlayerExtensionsKt.party(p)) if (mon != null) mons.add(mon);
+        LockstepGameTests.giveTeam(p, mons);
+    }
+
     @GameTest(template = EMPTY_STRUCTURE)
     public void everyPracticeTeamBuilds(GameTestHelper helper) {
         check(PracticeTeams.TRAINERS.size() == 12, "expected 12 trainers, got " + PracticeTeams.TRAINERS.size());
@@ -65,6 +72,7 @@ public final class PracticeGameTests implements FabricGameTest {
         int hp = chomp.getCurrentHealth();
         int exp = chomp.getExperience();
 
+        asBattleTeam(p);
         String why = PracticeService.start(p, "rookie_rowan", MatchRules.GameType.SINGLES, MatchRules.LevelRule.AS_IS);
         check(why == null, "practice refused: " + why);
         PracticeService.Session s = PracticeService.sessionOf(p.getUUID());
@@ -95,6 +103,7 @@ public final class PracticeGameTests implements FabricGameTest {
     public void championAiPlaysTurnsWithItems(GameTestHelper helper) {
         ServerPlayer p = helper.makeMockServerPlayerInLevel();
         give(p, "garchomp level=100", "earthquake");
+        asBattleTeam(p);
         String why = PracticeService.start(p, "champion_aurelia", MatchRules.GameType.SINGLES, MatchRules.LevelRule.LEVEL_50);
         check(why == null, "practice refused: " + why);
         PracticeService.Session s = PracticeService.sessionOf(p.getUUID());
@@ -111,9 +120,11 @@ public final class PracticeGameTests implements FabricGameTest {
     public void championDoublesStartsAndGivingUpSendsHome(GameTestHelper helper) {
         ServerPlayer p = helper.makeMockServerPlayerInLevel();
         give(p, "garchomp level=100", "earthquake");
+        asBattleTeam(p);
         check(PracticeService.start(p, "champion_kael", MatchRules.GameType.DOUBLES, MatchRules.LevelRule.LEVEL_50) != null,
                 "doubles allowed with one Pokémon");
         give(p, "lucario level=100", "aurasphere");
+        asBattleTeam(p);
         String why = PracticeService.start(p, "random:CHAMPION", MatchRules.GameType.DOUBLES, MatchRules.LevelRule.LEVEL_50);
         check(why == null, "practice refused: " + why);
         PracticeService.Session s = PracticeService.sessionOf(p.getUUID());

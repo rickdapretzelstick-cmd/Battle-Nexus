@@ -82,6 +82,12 @@ processResources {
     filesMatching(['fabric.mod.json', 'battle_nexus_build.properties']) { expand props }
 }
 
+// The licence and credits travel inside the jar.
+jar {
+    from(rootProject.file('LICENSE')) { rename { 'LICENSE_battle_nexus' } }
+    from(rootProject.file('CREDITS.md'))
+}
+
 java {
     toolchain { languageVersion = JavaLanguageVersion.of(21) }
 }

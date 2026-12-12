@@ -47,6 +47,53 @@ public final class FormatClauses {
         return out;
     }
 
+    // ---- the competitive standard for online battles (Smogon "Standard" + VGC-style bans) ----
+
+    /** In-battle Showdown rules every online battle plays under (both games use the same list). */
+    public static final List<String> ONLINE_BATTLE_RULES = List.of(SLEEP_CLAUSE_MOD, "Endless Battle Clause");
+    static final Set<String> OHKO_MOVES = Set.of("fissure", "guillotine", "horndrill", "sheercold");
+    static final Set<String> EVASION_MOVES = Set.of("doubleteam", "minimize");
+    static final Set<String> EVASION_ITEMS = Set.of("brightpowder", "laxincense");
+    static final Set<String> BANNED_ABILITIES = Set.of("moody");
+    static final Set<String> BANNED_LABELS = Set.of("mythical", "restricted");
+
+    /** Lower case letters and digits only, namespace dropped: "cobblemon:Bright_Powder" → "brightpowder". */
+    public static String id(String s) {
+        if (s == null) return "";
+        int i = s.indexOf(':');
+        return (i >= 0 ? s.substring(i + 1) : s).toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]", "");
+    }
+
+    /**
+     * Problems with a team under the ranked online rules (empty when fine): Species Clause, Item Clause
+     * (doubles, as in VGC), OHKO Clause, Evasion Moves and Items Clauses, Moody Clause, and no Mythical
+     * or restricted legendary Pokémon. {@code labels} gives a species' Cobblemon labels.
+     */
+    public static List<String> rankedProblems(List<BattleProfile> team, boolean doubles, java.util.function.Function<String, Set<String>> labels) {
+        List<String> problems = new ArrayList<>();
+        Set<String> species = new HashSet<>();
+        Set<String> items = new HashSet<>();
+        for (BattleProfile p : team) {
+            String name = shortName(p.species());
+            if (!species.add(p.species())) problems.add("Species Clause: more than one " + name);
+            String item = id(p.heldItem());
+            if (doubles && !item.isEmpty() && !items.add(item)) problems.add("Item Clause: more than one Pokémon holds " + shortName(p.heldItem()));
+            if (EVASION_ITEMS.contains(item)) problems.add("Evasion Items Clause: " + name + " holds " + shortName(p.heldItem()));
+            if (BANNED_ABILITIES.contains(id(p.ability()))) problems.add("Moody Clause: " + name + " has Moody");
+            for (String m : p.moves()) {
+                String mid = id(m);
+                if (OHKO_MOVES.contains(mid)) problems.add("OHKO Clause: " + name + " knows " + shortName(m));
+                if (EVASION_MOVES.contains(mid)) problems.add("Evasion Moves Clause: " + name + " knows " + shortName(m));
+            }
+            Set<String> l = labels == null ? Set.of() : labels.apply(p.species());
+            if (l != null) for (String b : BANNED_LABELS) if (l.contains(b)) {
+                problems.add(name + " is " + (b.equals("mythical") ? "a Mythical Pokémon" : "a restricted legendary") + ": not allowed on the ladder");
+                break;
+            }
+        }
+        return problems.stream().distinct().toList();
+    }
+
     private static String shortName(String id) {
         int i = id.indexOf(':');
         return i >= 0 ? id.substring(i + 1) : id;

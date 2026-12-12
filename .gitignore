@@ -10,3 +10,8 @@ out/
 *.zip
 test-build/
 fabric/run2/
+
+# Video renders (big binaries)
+video/*.mp4
+video/*.png
+video/frames/

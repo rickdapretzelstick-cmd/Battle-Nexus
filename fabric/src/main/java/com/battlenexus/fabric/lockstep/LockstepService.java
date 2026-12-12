@@ -46,7 +46,7 @@ public final class LockstepService {
         if (problem != null) return problem;
         TeamPick pick = team(p, type, ranked);
         if (pick.problem() != null) return pick.problem();
-        LockstepBattle s = new LockstepBattle(p, matchId, opponent, type, levels, pick.team(), send);
+        LockstepBattle s = new LockstepBattle(p, matchId, opponent, type, levels, ranked, pick.team(), send);
         SESSIONS.put(p.getUUID(), s);
         s.begin(p);
         return null;
@@ -83,6 +83,10 @@ public final class LockstepService {
         if (team.size() < type.minTeam) {
             return new TeamPick(List.of(), type.displayName + " needs at least " + type.minTeam + " Pokémon in your battle team (Team " + n + ").");
         }
+        if (ranked) {
+            List<String> rules = LockstepBattle.rankedProblems(team, type);
+            if (!rules.isEmpty()) return new TeamPick(List.of(), "Your battle team breaks the ladder rules: " + rules.get(0) + ".");
+        }
         return new TeamPick(team, null);
     }
 
@@ -99,6 +103,12 @@ public final class LockstepService {
         if (MatchService.matchOf(p.getUUID()) != null) return "You're already in a Nexus match.";
         if (PlayerExtensionsKt.isInBattle(p)) return "You're already in a battle.";
         return team(p, type, ranked).problem();
+    }
+
+    /** The player's team preview pick from their screen. Server thread. */
+    public static void previewPick(ServerPlayer p, String order) {
+        LockstepBattle s = SESSIONS.get(p.getUUID());
+        if (s != null) s.submitPreview(order);
     }
 
     /** A message from the other player's game for this player's battle. Any thread. */

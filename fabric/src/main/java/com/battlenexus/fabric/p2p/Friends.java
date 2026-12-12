@@ -76,7 +76,8 @@ public final class Friends {
         volatile String nonce;
         volatile boolean bound, answered;
         /** Only a friend request ("add me back"), not a battle invite. */
-        final boolean request;
+        /** A friend request's connection. Cleared when their invite arrives over it instead (see "friend-invite"). */
+        volatile boolean request;
         /** Incoming from an account that isn't on our list: only a friend request can come of it. */
         volatile boolean stranger;
         InetSocketAddress relay;
@@ -693,6 +694,14 @@ public final class Friends {
                     if (!o.has("format") || !o.has("nonce")) return;
                     String f = o.get("format").getAsString();
                     if (!f.matches("(SINGLES|DOUBLES)/(AS_IS|LEVEL_50|LEVEL_100)")) return;
+                    if (!i.incoming && invites.get(i.friend) == null) {
+                        // Over the DHT every connection between two players shares one id, so their invite can
+                        // arrive over a connection we opened (our friend request, or our answer to their old
+                        // knock). We haven't invited them: it's simply their invite. Take it as incoming.
+                        i.incoming = true;
+                        i.request = false;
+                        requesting.remove(i.friend, i);
+                    }
                     if (!i.incoming) {
                         // We invited each other at the same moment: both invites came over the one connection
                         // between us. The invite from the account with the lower UUID stands; the other game
@@ -769,6 +778,7 @@ public final class Friends {
                 o.addProperty("name", me.name());
                 i.conn.send(o.toString());
                 node.work.schedule(() -> {
+                    if (!i.request) return; // their invite came over it meanwhile: it carries that now
                     close(i, "friend request sent");
                     requesting.remove(i.friend, i);
                 }, 3, TimeUnit.SECONDS);

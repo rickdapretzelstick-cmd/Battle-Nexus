@@ -29,6 +29,8 @@ public final class ServerNetworking {
         ServerPlayNetworking.registerGlobalReceiver(NexusPayloads.ClientHello.TYPE, (payload, ctx) ->
                 com.battlenexus.fabric.compat.Integrations.report(ctx.player().getUUID(),
                         java.util.Arrays.stream(payload.mods().split(",")).map(String::trim).filter(s -> !s.isEmpty()).toList()));
+        ServerPlayNetworking.registerGlobalReceiver(NexusPayloads.TeamPreviewPick.TYPE, (payload, ctx) ->
+                ctx.server().execute(() -> com.battlenexus.fabric.lockstep.LockstepService.previewPick(ctx.player(), payload.order())));
         ServerPlayNetworking.registerGlobalReceiver(NexusPayloads.StartOnlineMatch.TYPE, (payload, ctx) ->
                 ctx.server().execute(() -> {
                     String problem = OnlineMatchService.request(ctx.server(), ctx.player(), payload.matchId(), payload.opponent(),

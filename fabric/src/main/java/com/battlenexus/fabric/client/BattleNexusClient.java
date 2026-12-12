@@ -98,7 +98,7 @@ public final class BattleNexusClient implements ClientModInitializer {
                         com.mojang.blaze3d.platform.InputConstants.UNKNOWN.getValue(), "key.categories.battle_nexus"));
         net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register(mc -> {
             while (openKey.consumeClick()) {
-                if (mc.player != null && mc.screen == null && !TeamPickScreen.reopen()) mc.setScreen(new NexusScreen(0));
+                if (mc.player != null && mc.screen == null && !TeamPreviewScreen.reopen() && !TeamPickScreen.reopen()) mc.setScreen(new NexusScreen(0));
             }
             while (cameraKey.consumeClick()) com.battlenexus.fabric.client.cine.BattleCamera.toggle();
             while (skipKey.consumeClick()) com.battlenexus.fabric.client.stadium.StadiumClient.skip();
@@ -123,6 +123,8 @@ public final class BattleNexusClient implements ClientModInitializer {
                 ctx.client().execute(() -> com.battlenexus.fabric.client.stadium.StadiumClient.start(payload.json())));
         net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents.LAST.register(com.battlenexus.fabric.client.stadium.JumboScreens::capture);
         net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents.AFTER_ENTITIES.register(com.battlenexus.fabric.client.stadium.JumboScreens::draw);
+        ClientPlayNetworking.registerGlobalReceiver(NexusPayloads.TeamPreview.TYPE, (payload, ctx) ->
+                ctx.client().execute(() -> TeamPreviewScreen.handle(payload.json())));
         ClientPlayNetworking.registerGlobalReceiver(NexusPayloads.BattleIntro.TYPE, (payload, ctx) ->
                 ctx.client().execute(() -> com.battlenexus.fabric.client.cine.VsIntro.start(payload.json())));
         // The VS intro plays over the HUD, and over any screen (Cobblemon's battle screen opens right away).

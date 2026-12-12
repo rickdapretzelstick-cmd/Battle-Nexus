@@ -300,12 +300,17 @@ public final class NexusScreen extends Screen {
         if (tip != null) g.renderComponentTooltip(font, tip, mouseX, mouseY);
     }
 
-    /** The red-and-white pixel mark, 16 x 16 art pixels of {@code p} screen pixels. */
+    /** The Battle Nexus mark: a red and a white pixel chevron clashing, 16 x 16 art pixels of {@code p} screen pixels. */
     private static void logo(GuiGraphics g, int x, int y, int p) {
-        int[][] red = {{3, 1, 10, 2}, {1, 3, 14, 4}}, white = {{1, 9, 14, 4}, {3, 13, 10, 2}};
-        for (int[] r : red) g.fill(x + r[0] * p, y + r[1] * p, x + (r[0] + r[2]) * p, y + (r[1] + r[3]) * p, RED);
-        for (int[] r : white) g.fill(x + r[0] * p, y + r[1] * p, x + (r[0] + r[2]) * p, y + (r[1] + r[3]) * p, LIGHT);
-        g.fill(x + 6 * p, y + 6 * p, x + 10 * p, y + 10 * p, BG);
+        for (int row = 3; row < 13; row++) {
+            int d = (int) (Math.abs(row - 7.5) - 0.5);
+            for (int k = 0; k < 3; k++) {
+                int rx = 4 - d + k, wx = 11 + d - k;
+                g.fill(x + rx * p, y + row * p, x + (rx + 1) * p, y + (row + 1) * p, RED);
+                g.fill(x + wx * p, y + row * p, x + (wx + 1) * p, y + (row + 1) * p, LIGHT);
+            }
+        }
+        for (int row : new int[]{6, 9}) g.fill(x + 7 * p, y + row * p, x + 9 * p, y + (row + 1) * p, RED);
         g.fill(x + 7 * p, y + 7 * p, x + 9 * p, y + 9 * p, LIGHT);
     }
 
