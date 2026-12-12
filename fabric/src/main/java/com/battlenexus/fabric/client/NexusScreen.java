@@ -571,7 +571,7 @@ public final class NexusScreen extends Screen {
     private String partnerLabel = "";
 
     private void drawStage(GuiGraphics g, float pt) {
-        int fx0 = mx(60), fx1 = mx(520), fy = my(596);
+        int fx0 = mx(60), fx1 = mx(520), fy = my(588);
         Skin.rounded(g, fx0, fy - (my(30) - my(0)) / 2, fx1 - fx0, my(30) - my(0), P1, LINE, null);
         // Partner (the chosen one, else the battle team's first).
         String key = effectivePartner();
@@ -589,9 +589,9 @@ public final class NexusScreen extends Screen {
             }
         }
         if (partnerModel != null) {
-            float s = (my(330) - my(0)) / 33f;
+            float s = (my(198) - my(0)) / 33f; // about 60% of your height: a partner beside you
             g.pose().pushPose();
-            g.pose().translate(mx(170), my(250), 100);
+            g.pose().translate(mx(208), my(362), 100);
             g.pose().scale(s, s, s);
             Quaternionf rot = new Quaternionf().rotationXYZ((float) Math.toRadians(13), (float) Math.toRadians(325), 0);
             try {
@@ -608,8 +608,8 @@ public final class NexusScreen extends Screen {
         }
         String plate = partnerModel == null ? "No partner yet: build a team in the Team tab" : "★ " + partnerLabel + " · partner";
         int w = dw(plate, 11) + 24;
-        Skin.rounded(g, mx(28), my(606), mx(28 + w) - mx(28), my(634) - my(606), P2, LINE, null);
-        text(g, plate, 40, 615, 11, partnerModel == null ? MU : TX);
+        Skin.rounded(g, mx(60), my(618), mx(60 + w) - mx(60), my(646) - my(618), P2, LINE, null);
+        text(g, plate, 72, 627, 11, partnerModel == null ? MU : TX);
     }
 
     // ------------------------------------------------------------------ Team
