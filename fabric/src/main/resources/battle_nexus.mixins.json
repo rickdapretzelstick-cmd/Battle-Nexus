@@ -20,7 +20,8 @@
     "client.GameRendererHandMixin",
     "client.GuiCrosshairMixin",
     "client.KeyboardInputMixin",
-    "client.GameRendererBobMixin"
+    "client.GameRendererBobMixin",
+    "client.SoundOptionsScreenMixin"
   ],
   "injectors": {
     "defaultRequire": 1

@@ -26,6 +26,8 @@ public final class CineSettings {
     public boolean jumboScreens = true;
     /** Music during Nexus battles (the bundled theme, or a .nbs in config/battle_nexus/battle_music/). */
     public boolean battleMusic = true;
+    /** Battle music volume (0-1), its own slider in Music & Sounds, apart from the Music slider. */
+    public double battleMusicVolume = 0.4;
     /** Which version of these settings the file was written by (older files are brought up to date once). */
     public int version; // 0 in files from before it existed (Gson keeps the initial value when the key is missing)
 

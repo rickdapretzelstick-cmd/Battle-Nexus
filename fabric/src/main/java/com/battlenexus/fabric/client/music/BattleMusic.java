@@ -20,7 +20,7 @@ import java.util.List;
 import java.util.stream.Stream;
 
 /**
- * Music during Nexus battles, on the Music volume slider (the game's own music is held off meanwhile).
+ * Music during Nexus battles, on its own Battle Music slider (the game's own music is held off meanwhile).
  * A Note Block Studio song in {@code config/battle_nexus/battle_music/} plays if there is one (the first by
  * name, read fresh each battle); otherwise the bundled battle theme, if the jar has one. Fades out at the end.
  */
@@ -47,8 +47,10 @@ public final class BattleMusic {
     private static float fade = 1f; // note-block volume while fading out
     private static boolean fadingOut;
     private static long lastWanted;
-    /** Under the battle's own sounds (cries, moves) rather than over them. */
-    private static final float TRACK_VOLUME = 0.4f, NOTE_VOLUME = 0.3f;
+    /** Its own volume (the Battle Music slider in Music & Sounds), played on Master so the Music slider doesn't touch it. */
+    private static float volume() {
+        return (float) Math.max(0, Math.min(1, CineSettings.get().battleMusicVolume));
+    }
 
     public static void tick() {
         Minecraft mc = Minecraft.getInstance();
@@ -132,8 +134,8 @@ public final class BattleMusic {
             // A burst after a hitch plays only the last moment, not a pile-up.
             if (now - n.tick() > 3) continue;
             if (++played > 24) continue;
-            float vol = n.volume() * fade * NOTE_VOLUME;
-            mc.getSoundManager().play(new SimpleSoundInstance(INSTRUMENTS[n.instrument()].value().getLocation(), SoundSource.MUSIC, vol,
+            float vol = n.volume() * fade * volume() * 0.75f;
+            mc.getSoundManager().play(new SimpleSoundInstance(INSTRUMENTS[n.instrument()].value().getLocation(), SoundSource.MASTER, vol,
                     pitch(n.key()), RandomSource.create(), false, 0, SoundInstance.Attenuation.NONE, 0, 0, 0, true));
         }
         if (now >= song.length) {
@@ -158,10 +160,10 @@ public final class BattleMusic {
         private boolean fading;
 
         Track() {
-            super(SoundEvent.createVariableRangeEvent(BUNDLED), SoundSource.MUSIC, RandomSource.create());
+            super(SoundEvent.createVariableRangeEvent(BUNDLED), SoundSource.MASTER, RandomSource.create());
             this.looping = true;
             this.delay = 0;
-            this.volume = TRACK_VOLUME;
+            this.volume = volume();
             this.relative = true;
             this.attenuation = SoundInstance.Attenuation.NONE;
         }
@@ -173,12 +175,15 @@ public final class BattleMusic {
         @Override
         public void tick() {
             if (fading) {
-                volume -= 0.05f / 1.5f;
-                if (volume <= 0) {
-                    volume = 0;
+                level -= 0.05f / 1.5f;
+                if (level <= 0) {
+                    level = 0;
                     stop();
                 }
             }
+            volume = Math.max(0.0001f, volume() * level); // follows the slider live
         }
+
+        private float level = 1f;
     }
 }
