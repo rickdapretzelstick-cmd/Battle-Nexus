@@ -192,7 +192,7 @@ public final class VsIntro {
             Quaternionf rot = new Quaternionf().rotationXYZ((float) Math.toRadians(13), (float) Math.toRadians(left ? 325 : 35), 0);
             try {
                 PokemonGuiUtilsKt.drawProfilePokemon(s.partner(), g.pose(), rot, com.cobblemon.mod.common.entity.PoseType.PROFILE, s.state(), pt, 20f,
-                        ProfileTransformType.SUMMARY, false, 1f, 1f, 1f, 1f, 0f, 0f, 15728880);
+                        ProfileTransformType.SUMMARY, false, 1f, 1f, 1f, 1f, 0f, 0f, 15);
             } catch (RuntimeException ignored) {
                 // A model that can't draw in a GUI just doesn't appear.
             }

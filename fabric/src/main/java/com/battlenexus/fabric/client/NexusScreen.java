@@ -268,8 +268,9 @@ public final class NexusScreen extends Screen {
         Skin.outline(g, px - 1, py - 1, pw + 2, ph + 2, LINE);
         // Header: logo, name, the line under the tabs, who you are.
         g.fill(px, my(64), px + pw, my(64) + 1, LINE);
-        logo(g, mx(28), my(20), Math.max(1, (my(46) - my(20)) / 16));
-        text(g, "Battle Nexus", 64, 25, 16, TX);
+        int lp = Math.max(1, (my(26) - my(0)) / 16);
+        logo(g, mx(28), my(32) - 8 * lp, lp);
+        Skin.text(g, font, "Battle Nexus", mx(28) + 16 * lp + Math.max(4, mx(12) - mx(0)), my(25), TX, sc(16), false);
         String me = minecraft != null && minecraft.player != null ? minecraft.player.getGameProfile().getName() : "";
         JsonObject st = P2PClient.standing(findFormat());
         textRight(g, me, 1200, 20, 11, TX);
@@ -383,6 +384,7 @@ public final class NexusScreen extends Screen {
                 rebuildWidgets();
             });
             b.desc = tiles[i][1];
+            b.descScale = sc(11);
             b.selected((i == 0 && mode == Mode.RANKED) || (i == 1 && mode == Mode.FRIENDLY));
             b.enabled(!locked || i == 2);
         }
@@ -393,15 +395,15 @@ public final class NexusScreen extends Screen {
 
         // Friends: add box, then rows with their own actions.
         boolean ready = P2PClient.unavailable() == null && P2PClient.friendsReady();
-        addBox = new EditBox(font, mx(900) + 4, my(302) + (my(330) - my(302) - 8) / 2, mx(1210) - mx(900) - 8, 10, Component.literal("Add friend"));
+        addBox = new EditBox(font, mx(990) + 4, my(302) + (my(330) - my(302) - 8) / 2, mx(1200) - mx(990) - 8, 10, Component.literal("Add friend"));
         addBox.setBordered(false);
         addBox.setMaxLength(16);
         addBox.setValue(addText);
-        addBox.setHint(Component.literal("Add friend by Minecraft name").withStyle(net.minecraft.ChatFormatting.DARK_GRAY));
+        addBox.setHint(Component.literal("Add friend…").withStyle(net.minecraft.ChatFormatting.DARK_GRAY));
         addBox.setResponder(s -> addText = s);
         addBox.setEditable(ready);
         addRenderableWidget(addBox);
-        btn(1216, 302, 1242, 330, "+", Kind.GHOST, 12, this::addFriend).enabled(ready);
+        btn(1206, 302, 1236, 330, "+", Kind.GHOST, 12, this::addFriend).enabled(ready);
         var friends = P2PClient.friends();
         friendScroll = Math.max(0, Math.min(friendScroll, Math.max(0, friends.size() - FRIEND_ROWS)));
         boolean busy = friendBusy();
@@ -479,7 +481,7 @@ public final class NexusScreen extends Screen {
         int on = 0;
         for (var e : friends) if (e.getAsJsonObject().get("online").getAsBoolean() && !e.getAsJsonObject().has("request")) on++;
         label(g, P2PClient.friendsChecked() ? "Friends · " + on + " online" : "Friends", 668, 312);
-        Skin.rounded(g, mx(900), my(302), mx(1210) - mx(900), my(330) - my(302), P2, LINE, null);
+        Skin.rounded(g, mx(990), my(302), mx(1200) - mx(990), my(330) - my(302), P2, LINE, null);
         String why = P2PClient.unavailable();
         if (why != null || !P2PClient.friendsReady()) {
             String t = why != null ? why : P2PClient.starting() ? "Getting your account's Mojang certificate…" : "Connecting…";
@@ -559,7 +561,7 @@ public final class NexusScreen extends Screen {
             line = mode == Mode.RANKED ? "Ranked with nothing hosted: both players' Minecraft accounts sign the result."
                     : "Pick an online friend and invite them. Friendly battles don't change ratings.";
         }
-        para(g, line, 652, 532, 10, 250, failed ? RED : MU, 3);
+        para(g, line, 652, 532, 10, 240, failed ? RED : MU, 4);
     }
 
     // ---- your trainer and partner, drawn live ----
@@ -594,7 +596,7 @@ public final class NexusScreen extends Screen {
             Quaternionf rot = new Quaternionf().rotationXYZ((float) Math.toRadians(13), (float) Math.toRadians(325), 0);
             try {
                 PokemonGuiUtilsKt.drawProfilePokemon(partnerModel, g.pose(), rot, com.cobblemon.mod.common.entity.PoseType.PROFILE, partnerState, pt, 20f,
-                        ProfileTransformType.SUMMARY, false, 1f, 1f, 1f, 1f, 0f, 0f, 15728880);
+                        ProfileTransformType.SUMMARY, false, 1f, 1f, 1f, 1f, 0f, 0f, 15);
             } catch (RuntimeException ignored) {
                 // A model that can't draw in a GUI just doesn't appear.
             }
@@ -1426,6 +1428,7 @@ public final class NexusScreen extends Screen {
         private boolean selected;
         String sub;
         String desc;
+        float descScale = 1f;
 
         Btn(int x, int y, int w, int h, String label, Kind kind, float scale, Runnable action) {
             super(x, y, w, h, Component.literal(label));
@@ -1467,7 +1470,7 @@ public final class NexusScreen extends Screen {
                 case TILE -> {
                     Skin.rounded(g, x, y, w, h, hover ? HOVER : P1, selected ? RED : LINE, null);
                     if (selected) Skin.outline(g, x + 1, y + 1, w - 2, h - 2, RED);
-                    float k = Skin.crisp(scale), ks = Skin.crisp(scale * 0.5f);
+                    float k = Skin.crisp(scale), ks = Skin.crisp(descScale);
                     int pad = Math.max(4, w / 14);
                     int dy = y + h - pad;
                     List<FormattedCharSequence> lines = desc == null ? List.of() : f.split(Component.literal(desc), Math.max(10, (int) ((w - 2 * pad) / ks)));
@@ -1481,7 +1484,7 @@ public final class NexusScreen extends Screen {
                         g.pose().popPose();
                     }
                     Skin.text(g, f, label, x + pad, dy - Math.round(9 * k), active ? TX : MU, scale, false);
-                    if (selected) Skin.text(g, f, "SELECTED", x + pad, y + pad, RED, scale * 0.45f, false);
+                    if (selected) Skin.text(g, f, "SELECTED", x + pad, y + pad, RED, descScale, false);
                     return;
                 }
                 default -> { }
