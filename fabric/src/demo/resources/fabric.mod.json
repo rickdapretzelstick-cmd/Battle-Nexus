@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "battle_nexus_demo",
+  "version": "1.0.1",
+  "name": "Battle Nexus demo recorder (dev only)",
+  "description": "Records a practice battle for the trailer. Never shipped.",
+  "license": "MPL-2.0",
+  "environment": "client",
+  "entrypoints": { "client": ["com.battlenexus.demo.DemoRecorder"] },
+  "mixins": ["battle_nexus_demo.mixins.json"],
+  "depends": { "battle_nexus": "*" }
+}

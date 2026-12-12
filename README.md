@@ -1,6 +1,6 @@
 # Cobblemon Battle Nexus
 
-**Version 1.0.0 (first release).**
+**Version 1.0.1.**
 
 A Fabric mod for **Minecraft 1.21.1** and **Cobblemon 1.8.4** that adds ranked online battles between players' own single-player worlds. Nothing is hosted.
 
@@ -25,6 +25,10 @@ The latest mod jar is always in [mod/](mod/): [battle-nexus.jar](mod/battle-nexu
 ```
 
 Requires Java 21. See [DEVELOPMENT.md](DEVELOPMENT.md) for the status of every feature and how to test it. The design is in [docs/SERVERLESS_PLAN.md](docs/SERVERLESS_PLAN.md).
+
+## Auras
+
+Cosmetic auras around players: **Creator**, **Alpha Tester**, **Supporter** and **Builder**. Who has which is set only by the creator: the list in [auras/auras.json](auras/auras.json) is signed with the creator's key, and games ignore any list that isn't. The creator assigns them with `./gradlew :core:aura --args="give supporter SomeName"` (or `builder`, `take SomeName`, `list`).
 
 ## Requirements
 

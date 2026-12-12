@@ -107,6 +107,13 @@ public final class PracticeGameTests implements FabricGameTest {
         String why = PracticeService.start(p, "champion_aurelia", MatchRules.GameType.SINGLES, MatchRules.LevelRule.LEVEL_50);
         check(why == null, "practice refused: " + why);
         PracticeService.Session s = PracticeService.sessionOf(p.getUUID());
+        // Level 50 means level 50 on both sides: the player's level-100 Garchomp and the champion's team alike.
+        for (var a : s.battle().getActors()) {
+            for (var bp : a.getPokemonList()) {
+                check(bp.getEffectedPokemon().getLevel() == 50, a.getName().getString() + "'s " + bp.getEffectedPokemon().getSpecies().getName()
+                        + " battles at level " + bp.getEffectedPokemon().getLevel() + " in a Level 50 battle");
+            }
+        }
         drive(s, 0);
         helper.succeedWhen(() -> {
             // Either three turns went by with the strongest AI choosing every turn, or the battle is already decided.

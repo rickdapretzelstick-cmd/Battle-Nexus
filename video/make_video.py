@@ -209,7 +209,7 @@ def scene_outro():
     els.append(El(lg, W / 2 - lg.width / 2, 170, 0.2))
     t = text_img("BATTLE NEXUS", 110)
     els.append(El(t, W / 2 - t.width / 2, 360, 0.5))
-    s = text_img("Version 1.0.0 out now for Cobblemon 1.8.4 (Fabric, Minecraft 1.21.1).", 44, TX, False)
+    s = text_img("Version 1.0.1 out now for Cobblemon 1.8.4 (Fabric, Minecraft 1.21.1).", 44, TX, False)
     els.append(El(s, W / 2 - s.width / 2, 520, 1.0))
     g = text_img("github.com/rickdapretzelstick-cmd/Battle-Nexus", 40, TX)
     els.append(El(g, W / 2 - g.width / 2, 640, 1.5))
@@ -220,7 +220,50 @@ def scene_outro():
     return 8.0, els
 
 
-def build(shot_path):
+# Real gameplay, recorded by the dev-only demo recorder (fabric/src/demo): (start s, length s, caption).
+FOOTAGE_CLIPS = [
+    (3.0, 5.0, "The stadium builds itself around you"),
+    (14.5, 6.0, "Then both trainers walk out"),
+    (27.5, 3.5, "VS intro, with your partner Pokémon"),
+    (33.0, 10.0, "Real Cobblemon battles, Level 50 for both sides"),
+    (68.0, 8.0, "Every move is played in both players' games"),
+]
+
+
+def scene_footage(path):
+    return sum(c[1] for c in FOOTAGE_CLIPS), [], None, (path, FOOTAGE_CLIPS)
+
+
+def caption_card(text):
+    k = text_img("RECORDED IN GAME", 22, RED)
+    c = text_img(text, 40, TX)
+    w = max(k.width, c.width) + 56
+    card = Image.new("RGBA", (w, 118), (0, 0, 0, 0))
+    ImageDraw.Draw(card).rounded_rectangle((0, 0, w - 1, 117), 10, fill=(15, 17, 21, 225), outline=LINE + (255,), width=2)
+    ImageDraw.Draw(card).rectangle((0, 22, 6, 96), fill=RED + (255,))
+    card.alpha_composite(k, (28, 18))
+    card.alpha_composite(c, (28, 52))
+    return card
+
+
+def footage_frames(ffmpeg, path, start, length):
+    """Decoded 1920x1080 RGB frames of [start, start+length) of the recording."""
+    p = subprocess.Popen([ffmpeg, "-loglevel", "error", "-ss", f"{start:.2f}", "-t", f"{length:.2f}", "-i", path,
+                          "-vf", f"fps={FPS},scale={W}:{H}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)
+    size = W * H * 3
+    n = int(round(length * FPS))
+    last = None
+    for _ in range(n):
+        b = p.stdout.read(size)
+        if len(b) == size:
+            last = Image.frombytes("RGB", (W, H), b)
+        if last is not None:
+            yield last
+    p.stdout.close()
+    p.wait()
+
+
+def build(shot_path, footage_path=None):
     scenes = [scene_title(),
               scene_list("The problem", "Online Cobblemon battles today", [
                   ("You need a shared server", "Someone has to host it, pay for it, and be trusted by everyone on it."),
@@ -252,8 +295,10 @@ def build(shot_path):
                   ("A stadium builds itself around you", "Block by block, then both trainers walk out."),
                   ("VS intro with your partner", "Your favourite Pokémon stands beside you on the split screen."),
                   ("Battle music", "Its own volume slider, or drop in your own Note Block song."),
-              ], 7.0),
-              scene_screenshot(shot_path),
+              ], 7.0)]
+    if footage_path:
+        scenes.append(scene_footage(footage_path))
+    scenes += [scene_screenshot(shot_path),
               scene_outro()]
     return scenes
 
@@ -285,7 +330,8 @@ def draw_squares(frame, t):
 
 def main():
     ffmpeg, shot, out, music = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
-    scenes = build(shot)
+    footage = sys.argv[5] if len(sys.argv) > 5 else None
+    scenes = build(shot, footage)
     total = sum(s[0] for s in scenes)
     bg = make_bg()
     proc = subprocess.Popen([ffmpeg, "-y", "-loglevel", "error",
@@ -299,6 +345,27 @@ def main():
     n = 0
     for sc in scenes:
         length, els = sc[0], sc[1]
+        if len(sc) > 3 and sc[3]:
+            path, clips = sc[3]
+            for (cs, cl, ctext) in clips:
+                card = caption_card(ctext)
+                for i, fr in enumerate(footage_frames(ffmpeg, path, cs, cl)):
+                    t = i / FPS
+                    frame = fr.convert("RGBA")
+                    # caption slides in after a beat; a short fade at each cut
+                    k = ease((t - 0.3) / 0.5)
+                    if k > 0:
+                        c = card.copy()
+                        c.putalpha(c.getchannel("A").point(lambda a: int(a * k)))
+                        frame.alpha_composite(c, (60, H - 190 + int(24 * (1 - k))))
+                    fa = max(0.0, min(1.0, t / 0.25, (cl - t) / 0.25))
+                    if fa < 1:
+                        frame = Image.blend(bg, frame, fa)
+                    proc.stdin.write(frame.convert("RGB").tobytes())
+                    n += 1
+            start += length
+            print(f"footage done at {start:.1f}s ({n} frames)", flush=True)
+            continue
         shot_img = sc[2] if len(sc) > 2 else None
         frames = int(round(length * FPS))
         for i in range(frames):

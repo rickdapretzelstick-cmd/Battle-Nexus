@@ -22,12 +22,18 @@ sourceSets {
         compileClasspath += sourceSets.main.compileClasspath + sourceSets.main.output
         runtimeClasspath += sourceSets.main.runtimeClasspath + sourceSets.main.output
     }
+    // Dev-only recorder for the trailer: plays a practice battle and films it. Not part of the shipped jar.
+    demo {
+        compileClasspath += sourceSets.main.compileClasspath + sourceSets.main.output
+        runtimeClasspath += sourceSets.main.runtimeClasspath + sourceSets.main.output
+    }
 }
 
 loom {
     mods {
         'battle_nexus' { sourceSet sourceSets.main }
         'battle_nexus_gametest' { sourceSet sourceSets.gametest }
+        'battle_nexus_demo' { sourceSet sourceSets.demo }
     }
     runs {
         // Headless server that runs every @GameTest and exits. Fabric's gametest mode skips the
@@ -44,6 +50,17 @@ loom {
         // Fixed names give fixed offline UUIDs, so registrations and history survive restarts.
         client {
             programArgs '--username', 'NexusDev1'
+        }
+        // Films a practice battle for the trailer (./gradlew :fabric:runDemo -PdemoFfmpeg=<ffmpeg.exe>).
+        // Makes its own throwaway world in build/demo-run; frames go straight from the game to ffmpeg.
+        demo {
+            client()
+            name 'Demo recording'
+            source sourceSets.demo
+            runDir 'build/demo-run'
+            programArgs '--username', 'Trainer', '--width', '1920', '--height', '1080'
+            vmArg "-Dnexus.demo.ffmpeg=${project.findProperty('demoFfmpeg') ?: 'ffmpeg'}"
+            vmArg "-Dnexus.demo.out=${rootProject.file('video/footage/battle.mp4').absolutePath}"
         }
         // A second player for LAN battles: its own game folder, so its roster is its own.
         client2 {
@@ -80,6 +97,8 @@ processResources {
              leaderboardUrl: (project.findProperty('nexus_leaderboard_url') ?: '')]
     inputs.properties props
     filesMatching(['fabric.mod.json', 'battle_nexus_build.properties']) { expand props }
+    // The signed aura list as it stood at build time; games refresh it from GitHub.
+    from(rootProject.file('auras/auras.json')) { rename { 'battle_nexus_auras.json' } }
 }
 
 // The licence and credits travel inside the jar.

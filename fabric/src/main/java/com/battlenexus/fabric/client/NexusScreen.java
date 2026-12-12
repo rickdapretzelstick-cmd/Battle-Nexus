@@ -171,6 +171,18 @@ public final class NexusScreen extends Screen {
         Skin.rounded(g, mx(x0), my(y0), mx(x1) - mx(x0), my(y1) - my(y0), P1, LINE, null);
     }
 
+    /** A small pill with the player's aura (Creator, Alpha Tester, Supporter, Builder), in its colour; nothing if none. */
+    private void auraBadge(GuiGraphics g, String name, int x, int yMid, int size) {
+        com.battlenexus.core.aura.Aura a = Auras.of(name);
+        if (a == null) return;
+        String t = a.title.toUpperCase(java.util.Locale.ROOT);
+        int padX = size, h = size + size;
+        int w = dw(t, size) + 2 * padX;
+        int col = 0xFF000000 | a.primary;
+        Skin.rounded(g, mx(x), my(yMid - h / 2), mx(x + w) - mx(x), my(yMid + h / 2) - my(yMid - h / 2), P2, col, null);
+        text(g, t, x + padX, yMid - size / 2, size, col);
+    }
+
     private void label(GuiGraphics g, String s, int x, int y) {
         text(g, s.toUpperCase(java.util.Locale.ROOT), x, y, 10, MU);
     }
@@ -471,7 +483,9 @@ public final class NexusScreen extends Screen {
     private void drawBattle(GuiGraphics g, float pt) {
         // Left: who you are, your trainer and partner on a stage.
         String me = minecraft != null && minecraft.player != null ? minecraft.player.getGameProfile().getName() : "You";
-        text(g, fit(me, 40, 560), 28, 92, 40, TX);
+        String shownMe = fit(me, 40, 560);
+        text(g, shownMe, 28, 92, 40, TX);
+        auraBadge(g, me, 28 + dw(shownMe, 40) + 16, 112, 10);
         JsonObject st = P2PClient.standing(findFormat());
         String line = st == null ? "Unranked in " + prettyFormat(findFormat())
                 : Math.round(st.get("rating").getAsDouble()) + " ±" + Math.round(2 * st.get("deviation").getAsDouble()) + "  ·  "
@@ -508,7 +522,9 @@ public final class NexusScreen extends Screen {
             else if (inv != null) status = "Invite sent…";
             else if (online) status = "Online";
             else status = P2PClient.friendsChecked() ? "Offline" : "Checking…";
-            text(g, fit(f.get("name").getAsString(), 12, 380), 680, y0 + 9, 12, online || inv != null ? TX : MU);
+            String fname = fit(f.get("name").getAsString(), 12, 380);
+            text(g, fname, 680, y0 + 9, 12, online || inv != null ? TX : MU);
+            auraBadge(g, f.get("name").getAsString(), 680 + dw(fname, 12) + 10, y0 + 15, 7);
             text(g, fit(status, 9, 380), 680, y0 + 25, 9, inv != null || f.has("request") ? RED : MU);
         }
         if (friends.size() > FRIEND_ROWS) textRight(g, (friendScroll + 1) + "–" + Math.min(friends.size(), friendScroll + FRIEND_ROWS) + " of " + friends.size() + " · scroll", 1236, 470, 8, MU);

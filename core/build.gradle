@@ -46,3 +46,13 @@ tasks.register('crawl', JavaExec) {
     mainClass = 'com.battlenexus.core.crawler.Crawler'
     workingDir = rootProject.projectDir
 }
+
+// The creator's aura tool: ./gradlew :core:aura --args="give supporter SomeName"
+tasks.register('aura', JavaExec) {
+    group = 'battle nexus'
+    description = 'Gives or takes an aura in the signed list auras/auras.json (needs the creator signing key).'
+    classpath = sourceSets.main.runtimeClasspath + configurations.compileClasspath
+    mainClass = 'com.battlenexus.core.aura.AuraTool'
+    workingDir = rootProject.projectDir
+    standardInput = System.in
+}

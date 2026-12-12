@@ -2,11 +2,11 @@
 
 ## Title
 
-Battle Nexus 1.0: Ranked Online Cobblemon Battles With No Server
+Battle Nexus 1.0: Ranked Online Cobblemon Battles With No Server (Real Gameplay)
 
 ## Description
 
-Battle Nexus 1.0 is out: a Cobblemon mod that lets you battle anyone online from your own world: no shared server, no hub, no host to trust.
+Battle Nexus 1.0 is out (now 1.0.1): a Cobblemon mod that lets you battle anyone online from your own world: no shared server, no hub, no host to trust.
 
 How it works:
 • Both games run the exact same battle from a shared random seed. Only moves travel between you.
@@ -17,7 +17,7 @@ How it works:
 • Competitive rules: team preview (pick your lead without seeing theirs), Singles and Doubles (bring 6, pick 4), Species / Item / Sleep / OHKO / Evasion clauses, a 60-second turn timer and a 7-minute clock.
 • A stadium builds itself around you, both trainers walk out, a VS intro shows your partner Pokémon, and battle music kicks in.
 
-Version 1.0.0, for Minecraft 1.21.1 (Fabric) and Cobblemon 1.8.4. Bugs and ideas welcome in the comments.
+Version 1.0.1, for Minecraft 1.21.1 (Fabric) and Cobblemon 1.8.4. Bugs and ideas welcome in the comments.
 License: MPL-2.0.
 
 Code: https://github.com/rickdapretzelstick-cmd/Battle-Nexus
@@ -46,4 +46,10 @@ Battle Nexus is a fan-made mod for Cobblemon. It is not affiliated with Nintendo
 7. **Competitive rules** (50–59 s): team preview, Singles and Doubles (bring 6, pick 4), standard clauses, timers.
 8. **The show** (59–66 s): the stadium builds itself, walk-outs, the VS intro with your partner, battle music.
 9. **The Nexus screen** (66–74 s): the in-game screenshot, slowly zooming.
-10. **Outro** (74–82 s): "Version 1.0.0 out now", GitHub link, music credit.
+10. **Outro** (74–82 s): "Version 1.0.1 out now", GitHub link, music credit.
+
+## Real gameplay (added 2026-12-12)
+
+After "The show", 32.5 s of real footage recorded in game by the dev-only demo recorder (`./gradlew :fabric:runDemo`): a practice battle against Leader Cinder at Level 50. Clips, each with a "Recorded in game" caption: the stadium building itself, the walkout tunnel, the VS intro, the opening turns (Charizard goes down), Gyarados against Volcarona. Nothing staged or edited inside the clips; the test player is named "Trainer", so no real account names appear. Total length 1:54.
+
+Render: `python video/make_video.py <ffmpeg> video/nexus_screen.png video/battle-nexus-1.0.1.mp4 <battle.ogg> video/footage/battle.mp4`

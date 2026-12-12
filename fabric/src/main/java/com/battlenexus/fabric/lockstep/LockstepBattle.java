@@ -312,8 +312,9 @@ public final class LockstepBattle implements LockstepPeer.Listener {
         ServerPlayer p = player();
         if (p == null) { abort("the player left before the battle started"); return; }
 
-        localActor = new PlayerBattleActor(local, battleCopies(ordered(localTeam, localOrder)));
-        remoteActor = new RemoteBattleActor(npc, battleCopies(ordered(peerTeam, peerOrder)));
+        // The level rule is applied here, to both teams' battle copies, the same way in both games.
+        localActor = new PlayerBattleActor(local, com.battlenexus.fabric.util.BattleLevels.apply(battleCopies(ordered(localTeam, localOrder)), levels.adjustLevel));
+        remoteActor = new RemoteBattleActor(npc, com.battlenexus.fabric.util.BattleLevels.apply(battleCopies(ordered(peerTeam, peerOrder)), levels.adjustLevel));
         remoteActor.onRequest(a -> applyRemoteChoice());
 
         BattleFormat base = type == MatchRules.GameType.DOUBLES ? BattleFormat.Companion.getGEN_9_DOUBLES() : BattleFormat.Companion.getGEN_9_SINGLES();

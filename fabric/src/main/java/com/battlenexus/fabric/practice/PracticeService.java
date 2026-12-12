@@ -166,6 +166,9 @@ public final class PracticeService {
     private static String beginBattle(ServerPlayer p, Session s, PracticeTeams.Trainer trainer, MatchRules.GameType type, MatchRules.LevelRule levels,
                                       BattleFormat format, List<BattlePokemon> mine, List<BattlePokemon> theirs, NPCEntity npc) {
         if (PlayerExtensionsKt.isInBattle(p)) return "You are already in a battle.";
+        // The level rule: Cobblemon applies it only through its BattleBuilder, so the copies get it here.
+        com.battlenexus.fabric.util.BattleLevels.apply(mine, format.getAdjustLevel());
+        com.battlenexus.fabric.util.BattleLevels.apply(theirs, format.getAdjustLevel());
         PlayerBattleActor player = new PlayerBattleActor(p.getUUID(), mine);
         NPCBattleActor ai = new NPCBattleActor(npc, theirs, Math.max(0, trainer.difficulty().skill), trainer.difficulty().ai());
         BattleStartResult result;

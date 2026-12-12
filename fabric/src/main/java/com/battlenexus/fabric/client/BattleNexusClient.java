@@ -34,6 +34,7 @@ public final class BattleNexusClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        Auras.init();
         ClientPlayNetworking.registerGlobalReceiver(NexusPayloads.RequestRoster.TYPE, (payload, ctx) ->
                 ctx.client().execute(() -> sendRoster(payload.player())));
 
