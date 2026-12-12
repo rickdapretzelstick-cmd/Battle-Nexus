@@ -46,10 +46,18 @@ public final class BattleMusic {
     private static Track track;
     private static float fade = 1f; // note-block volume while fading out
     private static boolean fadingOut;
+    private static long lastWanted;
+    /** Under the battle's own sounds (cries, moves) rather than over them. */
+    private static final float TRACK_VOLUME = 0.4f, NOTE_VOLUME = 0.3f;
 
     public static void tick() {
         Minecraft mc = Minecraft.getInstance();
-        boolean want = CineSettings.get().battleMusic && BattleScene.inBattle();
+        // From the moment the stadium show starts (the construction too) through the battle; a short grace
+        // covers the gap between the show handing off and the battle itself starting.
+        boolean now = CineSettings.get().battleMusic
+                && (BattleScene.inBattle() || com.battlenexus.fabric.client.stadium.StadiumClient.directing());
+        if (now) lastWanted = System.nanoTime();
+        boolean want = now || (playing && !fadingOut && System.nanoTime() - lastWanted < 4_000_000_000L);
         if (want && !playing) start(mc);
         if (!want && playing && !fadingOut) {
             fadingOut = true;
@@ -124,7 +132,7 @@ public final class BattleMusic {
             // A burst after a hitch plays only the last moment, not a pile-up.
             if (now - n.tick() > 3) continue;
             if (++played > 24) continue;
-            float vol = n.volume() * fade * 0.6f;
+            float vol = n.volume() * fade * NOTE_VOLUME;
             mc.getSoundManager().play(new SimpleSoundInstance(INSTRUMENTS[n.instrument()].value().getLocation(), SoundSource.MUSIC, vol,
                     pitch(n.key()), RandomSource.create(), false, 0, SoundInstance.Attenuation.NONE, 0, 0, 0, true));
         }
@@ -153,7 +161,7 @@ public final class BattleMusic {
             super(SoundEvent.createVariableRangeEvent(BUNDLED), SoundSource.MUSIC, RandomSource.create());
             this.looping = true;
             this.delay = 0;
-            this.volume = 1f;
+            this.volume = TRACK_VOLUME;
             this.relative = true;
             this.attenuation = SoundInstance.Attenuation.NONE;
         }
