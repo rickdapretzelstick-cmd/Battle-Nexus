@@ -2,7 +2,7 @@
 
 ## Title
 
-Battle Nexus 1.0: Ranked Online Cobblemon Battles With No Server (Real Gameplay)
+Online Pokémon Battles in Your Own Minecraft World (No Server) | Battle Nexus for Cobblemon
 
 ## Description
 
@@ -53,3 +53,32 @@ Battle Nexus is a fan-made mod for Cobblemon. It is not affiliated with Nintendo
 After "The show", 32.5 s of real footage recorded in game by the dev-only demo recorder (`./gradlew :fabric:runDemo`): a practice battle against Leader Cinder at Level 50. Clips, each with a "Recorded in game" caption: the stadium building itself, the walkout tunnel, the VS intro, the opening turns (Charizard goes down), Gyarados against Volcarona. Nothing staged or edited inside the clips; the test player is named "Trainer", so no real account names appear. Total length 1:54.
 
 Render: `python video/make_video.py <ffmpeg> video/nexus_screen.png video/battle-nexus-1.0.1.mp4 <battle.ogg> video/footage/battle.mp4`
+
+## Hook-first cut (current, 2026-12-12): 1:04
+
+Rebuilt for YouTube retention: the old cut opened on 50 s of reading slides and showed no gameplay until 1:06.
+Rules: gameplay from the first frame, the promise in big words in the first 6 s, a cut every 3-5 s, every point said
+in one line over footage (no list slides), and an ending that says what to do (free download, link below).
+
+| Time | Shot | On screen |
+| --- | --- | --- |
+| 0:00 | Charizard fills the screen | HOOK: "Online Pokémon battles / in your own Minecraft world" |
+| 0:03 | Garchomp's critical Stone Edge | HOOK: "No server. / No host. Anyone." |
+| 0:06 | VS intro | (none: it speaks for itself) |
+| 0:09 | Brand card, 2.6 s | BATTLE NEXUS: a free mod for Cobblemon |
+| 0:12 | Stadium builds itself | Press N, Find match: a stadium builds itself |
+| 0:16 | Walkout tunnel | Both trainers walk out |
+| 0:20 | Volcarona enters | Real Cobblemon battles, Level 50 for both sides |
+| 0:24 | Diagram, 5 s | Your world / their world: moves only |
+| 0:29 | Bug Buzz, Garchomp faints | Every move is locked in before it's shown. No peeking. |
+| 0:33 | Gyarados enters | Only caught, bred or traded Pokémon go ranked |
+| 0:37 | Giga Drain | Results signed by both players: a public ranked ladder |
+| 0:41 | Arcanine, Intimidate | Team preview, standard clauses, a turn timer |
+| 0:45 | Wild Charge | Singles and Doubles, Level 50 or 100 |
+| 0:49 | The Nexus screen, 4 s | The Nexus screen, in game |
+| 0:53 | Flare Blitz on Gengar | Battle your friends, or queue for ranked |
+| 0:58 | Call to action, 6 s | Download it free: link in the description |
+
+Title is the promise, not the mod name (people search for the thing, not for "Battle Nexus"). Thumbnail idea: the
+Charizard close-up with "NO SERVER" in big type and the red/white mark.
+The old slide-led cut can still be rendered with `--old`.

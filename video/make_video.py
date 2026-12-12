@@ -263,6 +263,86 @@ def footage_frames(ffmpeg, path, start, length):
     p.wait()
 
 
+# ---------------------------------------------------------------- the hook-first cut (YouTube)
+#
+# Gameplay from the first frame with a big hook line, a cut every 3-5 s, every point said in one line over
+# footage instead of reading slides, and a clear ending: free download, link below. Times are in the recording.
+
+def hook_img(lines, size=104):
+    """Big outlined lines, centred, for the opening seconds."""
+    f = font(size, True)
+    imgs = []
+    for ln in lines:
+        box = f.getbbox(ln, stroke_width=8)
+        im = Image.new("RGBA", (box[2] - box[0] + 16, box[3] - box[1] + 16), (0, 0, 0, 0))
+        ImageDraw.Draw(im).text((8 - box[0], 8 - box[1]), ln, font=f, fill=TX, stroke_width=8, stroke_fill=(10, 11, 14))
+        imgs.append(im)
+    w = max(i.width for i in imgs) + 40
+    h = sum(i.height for i in imgs) + 14 * (len(imgs) - 1) + 40
+    out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    y = 0
+    for i in imgs:
+        out.alpha_composite(i, ((w - i.width) // 2, y))
+        y += i.height + 14
+    ImageDraw.Draw(out).rectangle((w // 2 - 90, h - 22, w // 2 + 90, h - 12), fill=RED + (255,))
+    return out
+
+
+def scene_brand():
+    els = []
+    lg = logo_img(12)
+    els.append(El(lg, W / 2 - lg.width / 2, 300, 0.0, 0.35))
+    t = text_img("BATTLE NEXUS", 150)
+    els.append(El(t, W / 2 - t.width / 2, 520, 0.15, 0.35))
+    s2 = text_img("A free mod for Cobblemon", 46, MU, False)
+    els.append(El(s2, W / 2 - s2.width / 2, 710, 0.4, 0.35))
+    return 2.6, els
+
+
+def scene_cta():
+    els = []
+    t = text_img("Download it free", 120)
+    els.append(El(t, W / 2 - t.width / 2, 250, 0.1, 0.4))
+    s2 = text_img("Link in the description: CurseForge and GitHub", 50, TX, False)
+    els.append(El(s2, W / 2 - s2.width / 2, 430, 0.4, 0.4))
+    v = text_img("Version 1.0.1 · Cobblemon 1.8.4 · Fabric, Minecraft 1.21.1", 38, MU, False)
+    els.append(El(v, W / 2 - v.width / 2, 530, 0.7, 0.4))
+    lg = logo_img(8)
+    els.append(El(lg, W / 2 - lg.width / 2, 640, 0.9, 0.4))
+    m = text_img("Music: \u201cJRPG Epic Rock Battle Theme #1\u201d by HydroGene (CC0)", 28, MU, False)
+    els.append(El(m, W / 2 - m.width / 2, 880, 1.1))
+    n = text_img("Fan-made Cobblemon mod. Not affiliated with Nintendo, Game Freak, The Pokémon Company, Mojang or the Cobblemon team.", 22, MU, False)
+    els.append(El(n, W / 2 - n.width / 2, 930, 1.2))
+    return 6.0, els
+
+
+def build_hook(shot_path, footage):
+    clip = lambda start, length, cap=None, hook=None: {"clip": (footage, start, length), "cap": cap, "hook": hook}
+    idea_len, idea_els = scene_idea()
+    shot = scene_screenshot(shot_path)
+    return [
+        # 0-9 s: the hook. Action first, the promise in big words.
+        clip(35.5, 3.0, hook=["Online Pokémon battles", "in your own Minecraft world"]),
+        clip(38.5, 3.0, hook=["No server.", "No host. Anyone."]),
+        clip(27.6, 3.3, hook=None),                                   # the VS intro
+        {"slide": scene_brand()},
+        # How a match starts.
+        clip(3.0, 4.5, "Press N, Find match: a stadium builds itself"),
+        clip(15.0, 4.0, "Both trainers walk out"),
+        clip(42.0, 4.0, "Real Cobblemon battles, Level 50 for both sides"),
+        # Why you can trust it, each point over footage.
+        {"slide": (5.0, idea_els)},
+        clip(47.5, 3.8, "Every move is locked in before it's shown. No peeking."),
+        clip(64.5, 4.0, "Only caught, bred or traded Pokémon go ranked"),
+        clip(70.5, 4.0, "Results signed by both players: a public ranked ladder"),
+        clip(86.5, 4.0, "Team preview, standard clauses, a turn timer"),
+        clip(92.5, 4.0, "Singles and Doubles, Level 50 or 100"),
+        {"slide": (4.0, shot[1], shot[2])},
+        clip(102.5, 4.5, "Battle your friends, or queue for ranked"),
+        {"slide": scene_cta()},
+    ]
+
+
 def build(shot_path, footage_path=None):
     scenes = [scene_title(),
               scene_list("The problem", "Online Cobblemon battles today", [
@@ -331,6 +411,8 @@ def draw_squares(frame, t):
 def main():
     ffmpeg, shot, out, music = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
     footage = sys.argv[5] if len(sys.argv) > 5 else None
+    if footage and "--old" not in sys.argv:
+        return render_timeline(ffmpeg, build_hook(shot, footage), out, music)
     scenes = build(shot, footage)
     total = sum(s[0] for s in scenes)
     bg = make_bg()
@@ -393,6 +475,94 @@ def main():
             n += 1
         start += length
         print(f"scene done at {start:.1f}s ({n} frames)", flush=True)
+    proc.stdin.close()
+    proc.wait()
+    print("exit", proc.returncode)
+
+
+def item_length(it):
+    return it["clip"][2] if "clip" in it else it["slide"][0]
+
+
+def draw_slide(sc, t, start, bg):
+    length, els = sc[0], sc[1]
+    shot_img = sc[2] if len(sc) > 2 else None
+    sa = max(0.0, min(1.0, t / 0.25, (length - t) / 0.25))
+    frame = bg.copy()
+    draw_squares(frame, start + t)
+    if shot_img is not None:
+        z = 0.86 + 0.06 * (t / length)
+        sh = int(H * z)
+        sw = int(shot_img.width * sh / shot_img.height)
+        im = shot_img.resize((sw, sh), Image.LANCZOS).convert("RGBA")
+        card = Image.new("RGBA", (sw + 8, sh + 8), LINE + (255,))
+        card.alpha_composite(im, (4, 4))
+        frame.alpha_composite(card, ((W - sw) // 2 - 4, (H - sh) // 2 + 30))
+        cap = text_img("The Nexus screen, in game", 34, TX)
+        frame.alpha_composite(cap, (W // 2 - cap.width // 2, 12))
+        if sa < 1:
+            frame = Image.blend(bg, frame, sa)
+    for e in els:
+        e.draw(frame, t, sa)
+    return frame
+
+
+def make_hook_band():
+    """A soft dark band behind the hook lines, so they read over a busy battle screen."""
+    band = Image.new("RGBA", (W, 340), (0, 0, 0, 0))
+    d = ImageDraw.Draw(band)
+    for y in range(340):
+        a = int(150 * math.sin(math.pi * y / 340))
+        d.line((0, y, W, y), fill=(8, 9, 12, a))
+    return band
+
+
+HOOK_BAND = make_hook_band()
+
+
+def render_timeline(ffmpeg, items, out, music):
+    total = sum(item_length(i) for i in items)
+    bg = make_bg()
+    proc = subprocess.Popen([ffmpeg, "-y", "-loglevel", "error",
+                             "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
+                             "-i", music,
+                             "-filter_complex", f"[1:a]volume=0.9,afade=t=out:st={total - 2.5:.2f}:d=2.5[a]",
+                             "-map", "0:v", "-map", "[a]", "-t", f"{total:.2f}",
+                             "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+                             "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out], stdin=subprocess.PIPE)
+    start, n = 0.0, 0
+    for it in items:
+        length = item_length(it)
+        if "clip" in it:
+            path, cs, cl = it["clip"]
+            card = caption_card(it["cap"]) if it["cap"] else None
+            hook = hook_img(it["hook"]) if it["hook"] else None
+            for i, fr in enumerate(footage_frames(ffmpeg, path, cs, cl)):
+                t = i / FPS
+                frame = fr.convert("RGBA")
+                if hook is not None:
+                    k = ease((t - 0.05) / 0.25)
+                    if k > 0:
+                        frame.alpha_composite(HOOK_BAND.point(lambda v: v) if k >= 1 else
+                                              Image.blend(Image.new("RGBA", HOOK_BAND.size, (0, 0, 0, 0)), HOOK_BAND, k), (0, 240))
+                        hk = hook.copy()
+                        hk.putalpha(hk.getchannel("A").point(lambda a: int(a * k)))
+                        frame.alpha_composite(hk, ((W - hook.width) // 2, 300 + int(30 * (1 - k))))
+                if card is not None:
+                    k = ease((t - 0.15) / 0.3)
+                    if k > 0:
+                        c = card.copy()
+                        c.putalpha(c.getchannel("A").point(lambda a: int(a * k)))
+                        frame.alpha_composite(c, (60, H - 190 + int(24 * (1 - k))))
+                proc.stdin.write(frame.convert("RGB").tobytes())
+                n += 1
+        else:
+            sc = it["slide"]
+            for i in range(int(round(length * FPS))):
+                proc.stdin.write(draw_slide(sc, i / FPS, start, bg).convert("RGB").tobytes())
+                n += 1
+        start += length
+        print(f"{start:5.1f}s  {n} frames", flush=True)
     proc.stdin.close()
     proc.wait()
     print("exit", proc.returncode)
